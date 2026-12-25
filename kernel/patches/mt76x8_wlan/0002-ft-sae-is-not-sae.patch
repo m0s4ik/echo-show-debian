@@ -1,0 +1,55 @@
+From: Andrea Mattera <26578395+m0s4ik@users.noreply.github.com>
+Subject: mt76x8-wifi: FT-SAE is not SAE
+
+With WPA3 and fast roaming (802.11r) the driver asks the access point for
+plain SAE and leaves out the mobility domain, while the supplicant goes on
+with FT-SAE: the handshake fails. It is what "Advertise FT AKM and carry the
+MDE in assoc" (de14610bf1d0) corrected for WPA2.
+
+SPDX-License-Identifier: GPL-2.0-only OR BSD-3-Clause
+---
+--- a/module/include/mgmt/rsn.h
++++ b/module/include/mgmt/rsn.h
+@@ -112,6 +112,7 @@
+ #endif
+ #if CFG_SUPPORT_CFG80211_AUTH
+ #define RSN_AKM_SUITE_SAE               0x08AC0F00
++#define RSN_AKM_SUITE_FT_SAE            0x09AC0F00
+ #define RSN_AKM_SUITE_8021X_SUITE_B     0x0BAC0F00
+ #define RSN_AKM_SUITE_8021X_SUITE_B_192 0x0CAC0F00
+ #define RSN_AKM_SUITE_OWE               0x12AC0F00
+--- a/module/mgmt/privacy.c
++++ b/module/mgmt/privacy.c
+@@ -203,7 +203,11 @@
+ 		RSN_AKM_SUITE_FT_802_1X;
+ 	prAdapter->rMib.dot11RSNAConfigAuthenticationSuitesTable[13].dot11RSNAConfigAuthenticationSuite =
+ 		RSN_AKM_SUITE_FT_PSK;
++#if CFG_SUPPORT_802_11W
++	prAdapter->rMib.dot11RSNAConfigAuthenticationSuitesTable[14].dot11RSNAConfigAuthenticationSuite =
++		RSN_AKM_SUITE_FT_SAE;
+ #endif
++#endif
+ 
+ 	for (i = 0; i < MAX_NUM_SUPPORTED_AKM_SUITES; i++) {
+ 		prAdapter->rMib.dot11RSNAConfigAuthenticationSuitesTable[i].dot11RSNAConfigAuthenticationSuiteEnabled =
+--- a/module/os/linux/gl_cfg80211.c
++++ b/module/os/linux/gl_cfg80211.c
+@@ -3526,7 +3526,7 @@
+ 			break;
+ 			case WLAN_AKM_SUITE_FT_OVER_SAE:
+ 				eAuthMode = AUTH_MODE_WPA2_SAE;
+-				u4AkmSuite = RSN_AKM_SUITE_SAE;
++				u4AkmSuite = RSN_AKM_SUITE_FT_SAE;
+ 			break;
+ #endif
+ #if CFG_SUPPORT_OWE
+@@ -3654,7 +3654,8 @@
+ 		}
+ #endif
+ 		/* Carry the MDE for FT initial mobility domain association */
+-		if ((u4AkmSuite == RSN_AKM_SUITE_FT_PSK || u4AkmSuite == RSN_AKM_SUITE_FT_802_1X) &&
++		if ((u4AkmSuite == RSN_AKM_SUITE_FT_PSK || u4AkmSuite == RSN_AKM_SUITE_FT_802_1X ||
++		     u4AkmSuite == RSN_AKM_SUITE_FT_SAE) &&
+ 		    wextSrchDesiredWPAIE(pucIEStart, req->ie_len, ELEM_ID_MOBILITY_DOMAIN,
+ 					 (uint8_t **) &prDesiredIE)) {
+ 			if (IE_LEN(prDesiredIE) == ELEM_MAX_LEN_MOBILITY_DOMAIN) {

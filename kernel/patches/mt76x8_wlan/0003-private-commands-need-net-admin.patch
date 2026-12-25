@@ -1,0 +1,40 @@
+From: Andrea Mattera <26578395+m0s4ik@users.noreply.github.com>
+Subject: mt76x8-wifi: the private commands need CAP_NET_ADMIN
+
+The kernel does not check who calls a private ioctl of a network device, and
+of the private wireless ones only half: that is up to the driver, and this one
+runs the commands of Android's framework and the vendor's own for every
+program. On Android another option keeps programs away from sockets; here it is
+off.
+
+Check at the entry of the two functions, where all of them arrive in a kernel
+without CONFIG_WEXT_PRIV, as TECHO5 does in its version of the driver for
+current kernels (tools/linux/mainline/mt7668/patches, 0004).
+
+SPDX-License-Identifier: GPL-2.0-only OR BSD-3-Clause
+---
+--- a/module/os/linux/gl_init.c
++++ b/module/os/linux/gl_init.c
+@@ -841,6 +841,10 @@
+ 		return -EINVAL;
+ 	}
+ 
++	/* for most of these commands nobody has checked it before */
++	if (!capable(CAP_NET_ADMIN))
++		return -EPERM;
++
+ 	prGlueInfo = *((P_GLUE_INFO_T *) netdev_priv(prDev));
+ 	if (!prGlueInfo) {
+ 		DBGLOG(INIT, ERROR, "prGlueInfo is NULL\n");
+--- a/module/os/linux/gl_p2p.c
++++ b/module/os/linux/gl_p2p.c
+@@ -1939,6 +1939,9 @@
+ 
+ 	ASSERT(prDev && prIfReq);
+ 
++	if (!capable(CAP_NET_ADMIN))
++		return -EPERM;
++
+ 	DBGLOG(P2P, INFO, "p2pDoIOCTL In %x %x\n", i4Cmd, SIOCDEVPRIVATE);
+ 
+ 	prGlueInfo = *((P_GLUE_INFO_T *) netdev_priv(prDev));

@@ -1,0 +1,212 @@
+From: Andrea Mattera <26578395+m0s4ik@users.noreply.github.com>
+Subject: ASoC: mt8163-amzn: play all that is written, whatever its size
+
+The copy of the speaker's device (mt_soc_pcm_dl1_i2s0Dl1) rounds down to 64
+bytes, 16 frames, what it has to copy, throws the rest away and answers that
+all has been copied. ALSA goes on by all of it, so the two counts part. With
+writes of 1000 frames half a second is lost every minute, with a break now and
+then; with 10 at a time nothing is heard. 0003 makes the period and the ring
+whole blocks, not every write.
+
+Copy all of it, where ALSA says, and work out from there how much is still to be
+played. That goes under the lock of who takes away what has been played: it
+was another one, and with the interrupt on another processor a count could be
+lost.
+
+SPDX-License-Identifier: GPL-2.0-only
+---
+--- a/sound/soc/mediatek/mt_soc_audio_8163_amzn/mt_soc_pcm_dl1_i2s0Dl1.c
++++ b/sound/soc/mediatek/mt_soc_audio_8163_amzn/mt_soc_pcm_dl1_i2s0Dl1.c
+@@ -35,7 +35,6 @@
+ 
+ 
+ #define MAGIC_NUMBER 0xFFFFFFC0
+-static DEFINE_SPINLOCK(auddrv_I2S0dl1_lock);
+ static struct AFE_MEM_CONTROL_T *pI2S0dl1MemControl;
+ static struct snd_dma_buffer *Dl1_Playback_dma_buf;
+ static unsigned int mPlaybackSramState = SRAM_STATE_FREE;
+@@ -954,11 +953,9 @@ static int mtk_pcm_I2S0dl1_copy(struct snd_pcm_substream *substream,
+ 				int channel, snd_pcm_uframes_t pos,
+ 				void __user *dst, snd_pcm_uframes_t count)
+ {
+-	struct AFE_BLOCK_T *Afe_Block = NULL;
+-	int copy_size = 0, Afe_WriteIdx_tmp;
+-	unsigned long flags;
+-	/* struct snd_pcm_runtime *runtime = substream->runtime; */
+-	char *data_w_ptr = (char *)dst;
++	struct AFE_BLOCK_T *Afe_Block = &pI2S0dl1MemControl->rBlock;
++	unsigned long offset, end, flags;
++	kal_int32 remained;
+ 
+ 	PRINTK_AUD_DL1("mtk_pcm_copy pos = %lu count = %lu\n", pos, count);
+ 
+@@ -966,153 +963,25 @@ static int mtk_pcm_I2S0dl1_copy(struct snd_pcm_substream *substream,
+ 		copy_count = count;
+ 		mCopyFlag = true;
+ 	}
+-	/* get total bytes to copy */
+-	count = audio_frame_to_bytes(substream, count);
+-
+-	/* check which memif nned to be write */
+-	Afe_Block = &pI2S0dl1MemControl->rBlock;
+-
+-	/* handle for buffer management */
+-
+-	PRINTK_AUD_DL1("WIdx = 0x%x, RIdx = 0x%x, DataRemained = 0x%x\n",
+-		Afe_Block->u4WriteIdx, Afe_Block->u4DMAReadIdx,
+-		Afe_Block->u4DataRemained);
+-
+-	if (Afe_Block->u4BufferSize == 0) {
+-		pr_err("u4BufferSize = 0, Error!!!\n");
+-		return 0;
+-	}
+-
+-	/* free space of the buffer */
+-	spin_lock_irqsave(&auddrv_I2S0dl1_lock, flags);
+-	copy_size = Afe_Block->u4BufferSize - Afe_Block->u4DataRemained;
+-	spin_unlock_irqrestore(&auddrv_I2S0dl1_lock, flags);
+ 
+-	if (count <= copy_size) {
+-		if (copy_size < 0)
+-			copy_size = 0;
+-		else
+-			copy_size = count;
+-	}
++	/* where ALSA says, and all of it: it goes on by that much */
++	offset = audio_frame_to_bytes(substream, pos);
++	count = audio_frame_to_bytes(substream, count);
++	end = offset + count;
++	if (end > Afe_Block->u4BufferSize)
++		return -EINVAL;
++	if (copy_from_user(Afe_Block->pucVirtBufAddr + offset, dst, count))
++		return -EFAULT;
+ 
+-	copy_size = Align64ByteSize(copy_size);
+-	PRINTK_AUD_DL1("copy_size = 0x%x, count = 0x%x\n", copy_size,
+-		(unsigned int)count);
+-
+-	if (copy_size != 0) {
+-		spin_lock_irqsave(&auddrv_I2S0dl1_lock, flags);
+-		Afe_WriteIdx_tmp = Afe_Block->u4WriteIdx;
+-		spin_unlock_irqrestore(&auddrv_I2S0dl1_lock, flags);
+-
+-		if (Afe_WriteIdx_tmp + copy_size < Afe_Block->u4BufferSize) {
+-			if (!access_ok(VERIFY_READ, data_w_ptr, copy_size)) {
+-				pr_warn("w_ptr = %p, size = %d", data_w_ptr,
+-					copy_size);
+-				pr_warn(" Size = %d, Remained = %d\n",
+-					Afe_Block->u4BufferSize,
+-					Afe_Block->u4DataRemained);
+-			} else {
+-				PRINTK_AUD_DL1
+-				("%p, data_w_ptr=%p, copy_size=%x\n",
+-				Afe_Block->pucVirtBufAddr + Afe_WriteIdx_tmp,
+-				data_w_ptr, copy_size);
+-
+-				if (copy_from_user((Afe_Block->pucVirtBufAddr +
+-					Afe_WriteIdx_tmp),
+-					data_w_ptr, copy_size)) {
+-					PRINTK_AUDDRV("Fail copy from user\n");
+-					return -1;
+-				}
+-			}
++	/* the lock of who counts what has been played */
++	spin_lock_irqsave(&pI2S0dl1MemControl->substream_lock, flags);
++	remained = end - Afe_Block->u4DMAReadIdx;
++	if (remained <= 0)
++		remained += Afe_Block->u4BufferSize;
++	Afe_Block->u4DataRemained = remained;
++	Afe_Block->u4WriteIdx = end % Afe_Block->u4BufferSize;
++	spin_unlock_irqrestore(&pI2S0dl1MemControl->substream_lock, flags);
+ 
+-			spin_lock_irqsave(&auddrv_I2S0dl1_lock, flags);
+-			Afe_Block->u4DataRemained += copy_size;
+-			Afe_Block->u4WriteIdx = Afe_WriteIdx_tmp + copy_size;
+-			Afe_Block->u4WriteIdx %= Afe_Block->u4BufferSize;
+-			spin_unlock_irqrestore(&auddrv_I2S0dl1_lock, flags);
+-			data_w_ptr += copy_size;
+-			count -= copy_size;
+-
+-			PRINTK_AUD_DL1
+-				("size:%x,WIdx:%x,RIdx:%x,Remain:%x,cnt:%x\n",
+-				copy_size,
+-				Afe_Block->u4WriteIdx,
+-				Afe_Block->u4DMAReadIdx,
+-				Afe_Block->u4DataRemained,
+-				(unsigned int)count);
+-
+-		} else {	/* copy twice */
+-			kal_uint32 size_1 = 0, size_2 = 0;
+-
+-			size_1 = Align64ByteSize((Afe_Block->u4BufferSize -
+-				Afe_WriteIdx_tmp));
+-			size_2 = Align64ByteSize((copy_size - size_1));
+-			PRINTK_AUD_DL1("size_1 = 0x%x, size_2 = 0x%x\n",
+-				size_1, size_2);
+-			if (!access_ok(VERIFY_READ, data_w_ptr, size_1)) {
+-				pr_warn("w_ptr = %p, size_1 = %d,", data_w_ptr,
+-					size_1);
+-				pr_warn(" Size = %d, Remained = %d\n",
+-					Afe_Block->u4BufferSize,
+-					Afe_Block->u4DataRemained);
+-			} else {
+-				PRINTK_AUD_DL1
+-				("mcmcpy, wp=%p, data_w_ptr=%p, size_1=%x\n",
+-				Afe_Block->pucVirtBufAddr + Afe_WriteIdx_tmp,
+-				data_w_ptr, size_1);
+-
+-				if ((copy_from_user(
+-					(Afe_Block->pucVirtBufAddr +
+-					Afe_WriteIdx_tmp),
+-					data_w_ptr, size_1))) {
+-					pr_debug("Fail 1 copy from user\n");
+-					return -1;
+-				}
+-			}
+-			spin_lock_irqsave(&auddrv_I2S0dl1_lock, flags);
+-			Afe_Block->u4DataRemained += size_1;
+-			Afe_Block->u4WriteIdx = Afe_WriteIdx_tmp + size_1;
+-			Afe_Block->u4WriteIdx %= Afe_Block->u4BufferSize;
+-			Afe_WriteIdx_tmp = Afe_Block->u4WriteIdx;
+-			spin_unlock_irqrestore(&auddrv_I2S0dl1_lock, flags);
+-
+-			if (!access_ok(VERIFY_READ, data_w_ptr + size_1,
+-				size_2)) {
+-				PRINTK_AUDDRV("w_ptr = %p, s1 = %d, s2 = %d,",
+-					data_w_ptr, size_1, size_2);
+-				PRINTK_AUDDRV(" Size = %d, Remained = %d\n",
+-					Afe_Block->u4BufferSize,
+-					Afe_Block->u4DataRemained);
+-			} else {
+-				PRINTK_AUD_DL1(
+-				"%p, data_w_ptr+size_1=%p, size_2=%x\n",
+-				Afe_Block->pucVirtBufAddr + Afe_WriteIdx_tmp,
+-				data_w_ptr + size_1, size_2);
+-
+-				if ((copy_from_user((Afe_Block->pucVirtBufAddr +
+-					Afe_WriteIdx_tmp),
+-					(data_w_ptr + size_1), size_2))) {
+-					PRINTK_AUDDRV("Fail 2\n");
+-					return -1;
+-				}
+-			}
+-			spin_lock_irqsave(&auddrv_I2S0dl1_lock, flags);
+-
+-			Afe_Block->u4DataRemained += size_2;
+-			Afe_Block->u4WriteIdx = Afe_WriteIdx_tmp + size_2;
+-			Afe_Block->u4WriteIdx %= Afe_Block->u4BufferSize;
+-			spin_unlock_irqrestore(&auddrv_I2S0dl1_lock, flags);
+-			count -= copy_size;
+-			data_w_ptr += copy_size;
+-
+-			PRINTK_AUD_DL1
+-				("size:%x, WIdx:%x, RIdx:%x, remained:%x\n",
+-				copy_size, Afe_Block->u4WriteIdx,
+-				Afe_Block->u4DMAReadIdx,
+-				Afe_Block->u4DataRemained);
+-		}
+-	}
+-	PRINTK_AUD_DL1("pcm_copy return\n");
+ 	return 0;
+ }
+ 

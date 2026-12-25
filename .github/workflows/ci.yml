@@ -1,0 +1,59 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-FileCopyrightText: 2026 Andrea Mattera
+# On every push and pull request: the scripts, no private data, and the whole thing built from its sources and started
+# in QEMU. Nothing is published from here.
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  lint:
+    name: Scripts and private data
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - name: shellcheck
+        run: |
+          git grep -lE '^#!.*[/ ](ba|busybox )?sh$' > files
+          git ls-files '*.sh' 'devices/*/board.env' >> files
+          sort -u files | xargs shellcheck -S warning -s bash
+      - name: No private data
+        env:
+          # optional repository secret: extra literal patterns, one per line (host names, networks, serial numbers)
+          PRIVATE_PATTERNS: ${{ secrets.PRIVATE_PATTERNS }}
+        run: .github/scripts/check-private.sh
+      - name: The installer, with a made-up device
+        run: ./tests/test_install.py
+
+  build:
+    name: Kernel, image, QEMU
+    # arm64: everything is built for the processor of the devices
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+      - name: Sources, at the versions of upstream.lock
+        run: python3 tools/upstream.py fetch
+      - name: Kernels
+        run: ./kernel/build.sh checkers && ./kernel/build.sh qemu
+      - name: Image with somebody's settings, which only the checks of the build look at
+        run: |
+          ssh-keygen -q -t ed25519 -N '' -f "$RUNNER_TEMP/key"
+          printf '%s\n' "WIFI_SSID='Not a network'" "WIFI_PSK='not a password'" WIFI_COUNTRY=IT \
+              "ROOT_PASSWORD='not one'" "SSH_AUTHORIZED_KEYS_FILE=$RUNNER_TEMP/key.pub" DEVICE_HOSTNAME=kitchen \
+              > "$RUNNER_TEMP/config.env"
+          CONFIG=$RUNNER_TEMP/config.env ./image/build.sh checkers
+      - name: Image
+        run: ./image/build.sh checkers
+      - name: Leaves a way out when Debian cannot start
+        run: ./tests/rescue.py checkers
+      - name: Starts, in the whole partition and in a folder of it
+        run: |
+          ./tests/qemu.sh checkers
+          ROOT_DIR=debian ./tests/qemu.sh checkers

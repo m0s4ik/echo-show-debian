@@ -1,0 +1,18 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-FileCopyrightText: 2026 Andrea Mattera
+# The network over the USB port (echoshow-usb.service). Link-local addresses on both ends: nothing to configure, and
+# the device answers as <host name>.local (avahi).
+[connection]
+id=usb
+uuid=5f0c8a52-3f0e-4a55-9a0e-0d5a4f1f9e11
+type=ethernet
+autoconnect=true
+
+[match]
+interface-name=usb*
+
+[ipv4]
+method=link-local
+
+[ipv6]
+method=link-local

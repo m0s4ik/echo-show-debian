@@ -1,0 +1,22 @@
+From: Andrea Mattera <26578395+m0s4ik@users.noreply.github.com>
+Subject: watchdog: mtk_wdt: on from the probe
+
+The driver switches off the watchdog the bootloader had started, and it stays
+off until a program opens it. A driver that hangs in between, a likely way for
+a new kernel to fail, leaves the device dead until somebody pulls the plug,
+and the kernel log goes with the power. Start it instead: the first program of
+the system has 31 seconds to open it.
+
+SPDX-License-Identifier: GPL-2.0-only
+---
+--- a/drivers/watchdog/mtk_wdt.c
++++ b/drivers/watchdog/mtk_wdt.c
+@@ -481,7 +481,7 @@ static int mtk_wdt_probe(struct platform_device *pdev)
+ 
+ 	watchdog_set_drvdata(&mtk_wdt->wdt_dev, mtk_wdt);
+ 
+-	mtk_wdt_stop(&mtk_wdt->wdt_dev);
++	mtk_wdt_start(&mtk_wdt->wdt_dev);
+ 
+ 	err = watchdog_register_device(&mtk_wdt->wdt_dev);
+ 	if (unlikely(err))

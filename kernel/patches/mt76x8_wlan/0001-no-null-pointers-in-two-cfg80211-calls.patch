@@ -1,0 +1,38 @@
+From: Andrea Mattera <26578395+m0s4ik@users.noreply.github.com>
+Subject: mt76x8-wifi: no null pointers in two cfg80211 calls
+
+ - adding an interface when the driver has none for Wi-Fi Direct and access
+   point (RegP2pIfAtProbe 0, or "set_p2p_mode") follows an empty pointer:
+   answer that there is no such device. TECHO5 has met this one and warns of
+   it (its docs/devices.md);
+ - the disassociation call reads the private data of the station's wiphy as a
+   pointer to the driver's data, while it is the driver's data.
+
+SPDX-License-Identifier: GPL-2.0-only OR BSD-3-Clause
+---
+--- a/module/os/linux/gl_p2p_cfg80211.c
++++ b/module/os/linux/gl_p2p_cfg80211.c
+@@ -342,6 +342,11 @@
+ 		prAdapter = prGlueInfo->prAdapter;
+ 
+ 		for (u4Idx = 0; u4Idx < KAL_P2P_NUM; u4Idx++) {
++			/* The P2P and AP interfaces are not there at all, or
++			 * this one is not (RegP2pIfAtProbe 0, "set_p2p_mode").
++			 */
++			if (prGlueInfo->prP2PInfo[u4Idx] == NULL)
++				return ERR_PTR(-ENODEV);
+ 			if (prGlueInfo->prP2PInfo[u4Idx]->aprRoleHandler ==
+ 				prGlueInfo->prP2PInfo[u4Idx]->prDevHandler)
+ 				break;
+--- a/module/os/linux/gl_cfg80211.c
++++ b/module/os/linux/gl_cfg80211.c
+@@ -1825,7 +1825,8 @@
+ 
+ 	ASSERT(wiphy);
+ 
+-	prGlueInfo = *((P_GLUE_INFO_T *) wiphy_priv(wiphy));
++	/* the station's wiphy holds the glue info itself, not a pointer to it */
++	prGlueInfo = (P_GLUE_INFO_T) wiphy_priv(wiphy);
+ 	ASSERT(prGlueInfo);
+ 
+ 	DBGLOG(REQ, STATE, "mtk_cfg80211_disassoc.\n");

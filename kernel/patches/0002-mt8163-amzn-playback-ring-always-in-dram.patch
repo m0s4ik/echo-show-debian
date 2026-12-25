@@ -1,0 +1,44 @@
+From: Andrea Mattera <26578395+m0s4ik@users.noreply.github.com>
+Subject: ASoC: mt8163-amzn: keep the playback ring in DRAM
+
+The playback device of the speaker (mt_soc_pcm_dl1_i2s0Dl1) puts its ring in
+the SRAM of the audio block when no other stream has it, and fills it with
+copy_from_user(). That SRAM is mapped with ioremap_nocache(): an unaligned
+access there is a fault, and copy_from_user() makes them whenever the buffer
+of the program is not aligned. The kernel then stops, with sounds that play
+well most of the times.
+
+Use the ring in DRAM always, which is what the driver does already when the
+SRAM is taken, and leave the SRAM to who asks for it.
+
+The panic is described in TECHO5's docs/hardware.md, which avoids it by
+keeping another stream open.
+
+SPDX-License-Identifier: GPL-2.0-only
+---
+--- a/sound/soc/mediatek/mt_soc_audio_8163_amzn/mt_soc_pcm_dl1_i2s0Dl1.c
++++ b/sound/soc/mediatek/mt_soc_audio_8163_amzn/mt_soc_pcm_dl1_i2s0Dl1.c
+@@ -624,17 +624,12 @@
+ 	I2S0dl1_substream = substream;
+ 	priv->prepared = false;
+ 
+-	AfeControlSramLock();
+-	if (GetSramState() == SRAM_STATE_FREE) {
+-		mtk_I2S0dl1_hardware.buffer_bytes_max =
+-			GetPLaybackSramFullSize();
+-		mPlaybackSramState = SRAM_STATE_PLAYBACKFULL;
+-		SetSramState(mPlaybackSramState);
+-	} else {
+-		mtk_I2S0dl1_hardware.buffer_bytes_max = GetPLaybackDramSize();
+-		mPlaybackSramState = SRAM_STATE_PLAYBACKDRAM;
+-	}
+-	AfeControlSramUnLock();
++	/*
++	 * Never the SRAM of the audio block: it is mapped as device memory,
++	 * and copy_from_user() makes unaligned accesses to it.
++	 */
++	mtk_I2S0dl1_hardware.buffer_bytes_max = GetPLaybackDramSize();
++	mPlaybackSramState = SRAM_STATE_PLAYBACKDRAM;
+ 
+ 	if (mPlaybackSramState == SRAM_STATE_PLAYBACKDRAM)
+ 		AudDrv_Emi_Clk_On();

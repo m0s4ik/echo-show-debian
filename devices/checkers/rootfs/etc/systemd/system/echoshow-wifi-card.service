@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-FileCopyrightText: 2026 Andrea Mattera
+[Unit]
+Description=Restart when the Wi-Fi card has not come up
+# on the device only: this image is also started in QEMU, where there is no such card
+ConditionFirmware=device-tree-compatible(mediatek,mt8163)
+# without the firmware it never comes up, however many times (echoshow-firmware.service)
+ConditionPathExists=/usr/lib/firmware/WIFI_RAM_CODE_MT7668.bin
+
+[Service]
+Type=oneshot
+StateDirectory=echoshow-wifi-card
+ExecStart=/usr/local/sbin/echoshow-wifi-card

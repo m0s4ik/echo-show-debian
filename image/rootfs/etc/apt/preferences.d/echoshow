@@ -1,0 +1,11 @@
+Explanation: SPDX-License-Identifier: GPL-3.0-or-later
+Explanation: SPDX-FileCopyrightText: 2026 Andrea Mattera
+Explanation: The kernel is 4.9, and systemd 258 does not start on it any more: nothing newer than Debian 13's own.
+Package: src:systemd
+Pin: release n=trixie-backports
+Pin-Priority: -1
+
+Explanation: The Wi-Fi driver of the Echo Show is refused by access points with wpa_supplicant 2.11.
+Package: src:wpa
+Pin: release n=trixie-backports
+Pin-Priority: -1

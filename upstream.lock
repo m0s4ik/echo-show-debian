@@ -1,0 +1,109 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-FileCopyrightText: 2026 Andrea Mattera
+# What this system is made of that is not ours: where each part comes from, the exact version, its licence and what
+# we use it for. Nothing listed here is copied into this repository: tools/upstream.py downloads it at build time and
+# checks it. The format is TOML.
+#
+#   tools/upstream.py fetch     download everything at these versions, and check it
+#   tools/upstream.py verify    check what was downloaded, offline
+#   tools/upstream.py check     say what has moved since (changes nothing)
+#
+# "follow" is the branch to compare with; "seen" where it was when somebody last looked, if we build something else.
+#
+# Change a version here only for a reason (a security fix, a defect, a new board), one source at a time, and write the
+# reason in the commit.
+
+# Looked at up to 3 November 2026. Of the 67 commits after ours, for the next change of kernel: the sensors of the case
+# (docs/hardware.md, "Heat and processors"), and what some of our patches do already (docs/kernel.md, "Changing version").
+[kernel]
+kind    = "git"
+url     = "https://github.com/amazon-oss/android_kernel_amazon_mt8163"
+follow  = "lineage-18.1"
+seen    = "dc63af1741072236efb511499f1f0b9dd281d694"
+commit  = "8d928c5176cc1ced93a564dd8a949a6cda3b8231"
+tree    = "6171f8eb67fe69d671a8e6bd7479a0950e31f48c"
+licence = "GPL-2.0-only"
+authors = "the Linux kernel's, MediaTek and Amazon; kept for LineageOS by the amazon-oss developers"
+use     = "the kernel (4.9.337), with the device trees of the Echo Show boards"
+
+# One commit after that branch: "Copy the supplicant's RSN capabilities into the assoc RSNE", proposed to it by Michał
+# Szczepaniak (https://github.com/amazon-oss/android_kernel_amazon_mt76x8-wifi/pull/2). Without it a current
+# wpa_supplicant cannot join. Back to the branch as soon as it is there.
+[wifi]
+kind    = "git"
+url     = "https://github.com/amazon-oss/android_kernel_amazon_mt76x8-wifi"
+follow  = "lineage-18.1"
+seen    = "de14610bf1d0c31c6e8d8585819b0014e500d0dc"
+commit  = "0a7d7fa0a107c7b1cb506bac729a26b4c92973ee"
+tree    = "139ae12de470b18a176cb7bc9fe749da8846a5a2"
+licence = "GPL-2.0-only OR BSD-3-Clause (per file)"
+authors = "MediaTek and Amazon; kept for LineageOS by the amazon-oss developers; the last commit is Michał Szczepaniak's"
+use     = "the Wi-Fi driver of the MT7668, built as a module"
+
+[bluetooth]
+kind    = "git"
+url     = "https://github.com/amazon-oss/android_kernel_amazon_mt76x8-bt"
+follow  = "lineage-18.1"
+commit  = "bd0ada1c07fcd58ee34c6f84b1c45bf3bf4fbe34"
+tree    = "404102d4ec7a1c82bce05d4b4a2ea41bc0749ae1"
+licence = "GPL-2.0-only"
+authors = "MediaTek and Amazon; kept for LineageOS by the amazon-oss developers"
+use     = "the Bluetooth driver of the MT7668, built as a module"
+
+[kernel-patches]
+kind    = "files"
+url     = "https://github.com/HuskerMinion/techo5"
+address = "https://raw.githubusercontent.com/HuskerMinion/techo5/{version}/{path}"
+follow  = "main"
+commit  = "90ca6c04b17c0929716521575464a02aece90518"
+licence = "GPL-2.0-only"
+authors = "HuskerMinion and the TECHO5 contributors; the two mt8163 patches are the same fixes as in jxlarrea's LineageOS Echo Kiosk Satellite, and the first one backports Linux f83a96e5f033 (Benjamin Gaignard)"
+use     = "fixes for the microphones, the mute button, the camera's privacy latch and the headphone jack, applied unchanged"
+
+[kernel-patches.files]
+"tools/linux/patches/mt8163/mt8163-0001-spi-late-interrupt-after-timeout.patch"         = "7d764642f06c1b69a918e21008a73cdae1e09152b6dd1684ac43151a93238a30"
+"tools/linux/patches/mt8163/mt8163-0002-mic-capture-survives-a-failed-transfer.patch"   = "55ca080a46f525d49d14f60c69ed7f5cc366d89b59298c20bd852d41cf4ca59d"
+"tools/linux/patches/checkers-0001-mic-enable-on-capture.patch"                         = "94906327a9b02c6e7b05364170d983bb6bcce2ad6f47d761589e90b278459ecb"
+"tools/linux/patches/checkers-0002-camera-follows-the-latch.patch"                      = "192afb350d8b83134960f49b77adcca5c84b1a82828478e3d2a22568d02e32f7"
+"tools/linux/patches/checkers-0003-mute-button-follows-a-short-press.patch"             = "a4fb09b821a4e58258fab2c6b782ac91d7d8828d4151fabd8e43a783af0c7a2d"
+"tools/linux/patches/checkers-0004-jack-plugged-in-at-boot.patch"                       = "776e12cf607e8b0ce9e3c11e6208c254a9919471eb2b441be02c2d9e2e4c07c5"
+
+[wireless-regdb]
+kind    = "files"
+url     = "https://git.kernel.org/pub/scm/linux/kernel/git/wens/wireless-regdb.git"
+address = "https://git.kernel.org/pub/scm/linux/kernel/git/wens/wireless-regdb.git/plain/{path}?h={version}"
+follow  = "master"
+commit  = "389b9b702cf9018e9a9078ccc4fa8eaae2e054e3"
+licence = "ISC"
+authors = "the wireless-regdb maintainers (Chen-Yu Tsai, Seth Forshee and others)"
+use     = "the Wi-Fi channels and powers allowed in each country, compiled into the kernel"
+
+[wireless-regdb.files]
+"db.txt"  = "b71c815bd90c284131a27ab5af6fb4951b3580dc8af83345f31fcd34c5cd0581"
+"LICENSE" = "678b0df753c86198fc496d1f1033429bbd57f101472132ee7eaaf9f5e0a7fae1"
+
+# v0.6-rc1. Our own system for another device: the setup is written and tried there, and taken from there. Its branch
+# becomes "main" when that version is out.
+[setup]
+kind    = "files"
+url     = "https://github.com/m0s4ik/thinksmart-view-debian"
+address = "https://raw.githubusercontent.com/m0s4ik/thinksmart-view-debian/{version}/{path}"
+follow  = "v0.6"
+commit  = "e27d2860502f72646d8337553aed8ae35ddee162"
+licence = "GPL-3.0-or-later"
+authors = "Andrea Mattera"
+use     = "the setup from a phone (docs/wifi-setup.md), with the patches of image/patches/setup"
+
+[setup.files]
+"image/rootfs/usr/local/sbin/thinksmart-setup"                        = "db0f8b1a9a0b11d0cf86567e23fd023473005e07047069c9435f7edd0fe7af1c"
+"image/rootfs/usr/local/sbin/thinksmart-setup-needed"                 = "3d171989f3566f3e95f3f9cc277c0d0a2ec692e4e7816b74f89efaefe0585a85"
+"image/rootfs/usr/local/sbin/thinksmart-setup-watch"                  = "44196a980af73f2526fa3c2b07a29ba300ee878aaba7c2501a65d0c17aa9c9e4"
+"image/rootfs/usr/local/sbin/thinksmart-app-install"                  = "22476c7d32f2332ba05f4897dec1a9f4414df28835e453b29f38604a572e242f"
+"image/rootfs/usr/local/share/thinksmart-setup/index.html"            = "59b62d7d71e8d1ad8ea87516233d711e9bc14f808a6356c8c888365848e35b46"
+"image/rootfs/etc/systemd/system/thinksmart-setup.service"            = "8dc0b0651bf0685aa5f2148e8fdae8408ad29dfa402b3fe130ccc7fbe0efa61a"
+"image/rootfs/etc/systemd/system/thinksmart-setup-boot.service"       = "33ce7a7f174e4b569478f24b1cfba28bc3f99de35ee2541cf644c4e7210c825b"
+"image/rootfs/etc/systemd/system/thinksmart-setup-watch.service"      = "784cd79f04ce490421d2c6e34e3733148b7ceed17d3a57f45da7a58f7e0b341b"
+"image/rootfs/etc/systemd/system/thinksmart-setup-watch.timer"        = "d2ae394cfa11c4e0826fafd590129e2dfca93728a6dcd3e5029c58dfca692b91"
+"image/rootfs/etc/systemd/system/thinksmart-app-install.service"      = "a3e2c72dcdb056cd118eeffd9819c5b0443563d777b8485c6502b5a4d62b7602"
+"image/rootfs/etc/NetworkManager/dnsmasq-shared.d/thinksmart-setup.conf" = "56b8b091644eba8e630758ffc03bcda89ec56cebf649466b6c1a643a1b959cae"
+"image/rootfs/etc/tmpfiles.d/thinksmart-app-install.conf"             = "a0cd5ff1fb1942818c0667b6417706911d1becb02daaca95fe844ac70df23f99"

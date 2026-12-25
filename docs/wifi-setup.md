@@ -1,0 +1,97 @@
+# Setup from a phone
+
+A device without a Wi-Fi network opens one of its own, with a page that asks for the network to join, for somebody who
+can log in, and for a name and a time zone. So one image is good for everybody, and holds nothing of a person.
+
+> **State**: tried from beginning to end in QEMU, with simulated radios for the device, a router and a phone
+> ([tests/in-guest-setup.py](../tests/in-guest-setup.py)). On the device: the network it opens, the code on the screen,
+> opening by itself when the Wi-Fi goes away and closing when it is back. Not yet with a real phone.
+
+## When it opens and closes
+
+- **At the start**, when no Wi-Fi network is saved: an image made without `WIFI_SSID`. Also when an earlier setup was
+  cut short before anybody could log in.
+- **By itself, after ten minutes without any network**, when there is a saved one: another router, another house. It
+  closes when that network is back, if nobody has entered the code; if not, after fifteen minutes, and ten minutes
+  later it opens again, as long as the network is away. Wi-Fi switched off with `nmcli radio wifi off` is left off, and
+  the USB cable of a computer is not a network.
+- **By hand**: `sudo systemctl start thinksmart-setup`. The device stays on its network meanwhile.
+
+It closes a minute after the last step, with `sudo systemctl stop thinksmart-setup`, or after fifteen minutes in which
+nothing is done, if a network is saved and somebody can log in. If not it stays open: nobody could reach the device.
+
+## What you do
+
+1. With the phone, join the open network `echoshow-setup-xxxxxx`. Most phones then open the page by themselves; it is
+   <http://10.42.0.1/>.
+2. Enter the six digits on the device's screen ([screen.md](screen.md)). Who is already logged in finds them with
+   `sudo thinksmart-setup status`.
+3. Choose your network and type its password. It is tried at once, and saved when it works.
+4. Choose a user name, and how that user logs in: a password, the SSH keys of a GitHub account, or a key pasted there.
+   When somebody can log in already, this can be left as it is.
+5. Under "details", change the name of the device and the time zone if you want. At the end the page shows the `ssh`
+   line.
+
+## What it changes
+
+| | |
+|---|---|
+| Network | a file in `/etc/NetworkManager/system-connections/`, for root only. It replaces the one of a network with the same name; the others stay |
+| User | an account with `sudo` that asks for no password: `/etc/sudoers.d/010_USER-nopasswd` |
+| Its password | **ssh then takes passwords**, of every user but root: `/etc/ssh/sshd_config.d/10-thinksmart-setup.conf`. Delete it, then `sudo systemctl reload ssh`, to go back to keys only |
+| Its keys | `~/.ssh/authorized_keys` |
+| Name, time zone | `/etc/hostname`, `/etc/hosts`, `/etc/localtime` |
+
+After it has closed no port of it is open, and a timer looks once a minute whether the device still has a network.
+NetworkManager leaves the forwarding of the kernel on until the next start; the firewall lets nothing through.
+
+## What is open meanwhile, and to whom
+
+- **The setup network has no password and the page no encryption.** Somebody near enough who listens in those minutes
+  can read what the phone sends, the password of your Wi-Fi too, and send the same in its place, up to a user of their
+  own: look at the name the page shows at the end. If that is too much, put the network in `image/config.env`,
+  and `OFFLINE_MINUTES=0` in the [settings](#settings): with a saved network it opens too, after ten minutes without it.
+- Who joins it reaches the page, and DHCP and DNS, where every name is the device. Not ssh, nor your network.
+- Without the digits the page tells nothing and does nothing. After five wrong ones there are new ones, and for half a
+  minute none is taken. So somebody near can keep you out; to get in takes luck, one chance in a hundred for a day of
+  tries without a pause. If the device is to stay on for weeks without its network, set `OFFLINE_MINUTES=0`.
+- From your network the page does not answer; ssh does, as always.
+- The digits are in `/run/thinksmart-setup/state.json`, for the program that shows them. Every program on the device can
+  read them there.
+
+## Settings
+
+In `/etc/default/thinksmart-setup`: `FALLBACK_MINUTES`, the fifteen above; `OFFLINE_MINUTES`, the ten, or 0 for never;
+`APPS_TICKED`, below. So that it does not open at the start either: `sudo systemctl disable thinksmart-setup-boot`.
+
+## Where it comes from
+
+From [thinksmart-view-debian](https://github.com/m0s4ik/thinksmart-view-debian), our system for another device: the
+build downloads it at the version in [upstream.lock](../upstream.lock), and programs and services keep the names they
+have there. [Its own page](https://github.com/m0s4ik/thinksmart-view-debian/blob/v0.6-rc1/docs/wifi-setup.md) says how it
+works inside, and what `state.json` holds. Our changes are in [image/patches/setup](../image/patches/setup), each with
+its reason: the names, the access point, which the driver of this chip makes with a command of its own, and what did not
+work here.
+
+## Offering an application
+
+The page can install applications too, each with a box to tick. There is none yet. One is a file of root,
+`/etc/thinksmart-setup/apps.d/ID.json`:
+
+```json
+{
+  "name": "Example",
+  "description": "What it is, in one line.",
+  "url": "https://example.org",
+  "repo": "example/example-app",
+  "asset": "example-app-*-arm64.tar.gz",
+  "sums": "SHA256SUMS",
+  "run": ["./install.sh", "--yes"],
+  "installed": "/opt/example-app/VERSION"
+}
+```
+
+The device takes the latest release of `repo` from GitHub, checks the file named like `asset` with the checksums in
+`sums`, from the same release, unpacks it, which must give one folder, and runs `run` in there **as root**: offer only
+what you would install yourself. `installed` is a file that is there when the application is. The boxes of the IDs in
+`APPS_TICKED` start ticked. The same without the page: `sudo thinksmart-app-install install ID`.

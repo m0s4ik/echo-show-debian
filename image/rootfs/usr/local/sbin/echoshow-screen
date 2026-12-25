@@ -1,0 +1,979 @@
+#!/usr/bin/python3 -I
+# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-FileCopyrightText: 2026 Andrea Mattera
+"""What the screen shows while no application uses it (echoshow-screen.service, docs/screen.md): the setup from a phone
+while it is open, with the code that is shown nowhere else; otherwise the network, the address and how to log in.
+
+  echoshow-screen run                                          the service
+  echoshow-screen uncover                                      after it, however it ended
+  echoshow-screen render --state NAME [--out FILE.png]         an example with invented data, without a device
+  echoshow-screen render --file state.json [--out FILE.png]    what it shows for that file of the setup
+  echoshow-screen render --list                                the names of the examples
+
+Nothing is asked of an application: while another program has the framebuffer open this one waits, and touches neither
+the picture nor the backlight. Only the setup covers it, on another page of the framebuffer: the application goes on
+drawing on its own, unseen, and is in sight again when the setup closes. It does nothing at all until something changes:
+every wait is on a file descriptor.
+"""
+import ctypes
+import errno
+import fcntl
+import functools
+import glob
+import json
+import mmap
+import os
+import pwd
+import re
+import selectors
+import signal
+import socket
+import stat
+import struct
+import subprocess
+import sys
+import time
+
+
+def place(name, default):
+    """Where things are. The tests put their own in the environment."""
+    return os.environ.get("ECHOSHOW_SCREEN_" + name, default)
+
+
+FRAMEBUFFER = place("FRAMEBUFFER", "/dev/fb0")
+BACKLIGHT = place("BACKLIGHT", "/sys/class/leds/lcd-backlight")
+STATE = place("STATE", "/run/thinksmart-setup/state.json")          # there while the setup runs, in a folder of its own
+INPUT = place("INPUT", "/dev/input")
+INPUT_CLASS = place("INPUT_CLASS", "/sys/class/input")
+FONT = place("FONT", "/usr/share/fonts/truetype/dejavu/DejaVuSansMono")
+SETUP_SETTINGS = "/etc/default/thinksmart-setup"
+SETUP_NEEDED = "/usr/local/sbin/thinksmart-setup-needed"            # would the setup open at the next start?
+VERSION = "/etc/echoshow-version"
+TOUCH_PANEL = "goodix-ts"
+COVERED = place("COVERED", "/run/echoshow-screen/covered")          # under the setup: page, light, processes
+ASKED = "ECHOSHOW_SCREEN_ASKED"             # in the environment once a page has been asked for (ask_for_page)
+
+SETTLE = 0.5        # s without anybody opening or closing the framebuffer, before looking at who has it
+ADDRESSES = 1       # s after a change of address: they come in groups, and NetworkManager is told last
+CONNECTING = 5      # s after which to ask again, while NetworkManager is connecting: its last step makes no event
+PATIENCE = 45       # s without a network before it is called missing: every start begins without
+
+
+def log(message):
+    print(f"echoshow-screen: {message}", file=sys.stderr, flush=True)
+
+
+def read(path, most=1 << 16):
+    """A text file, empty when it is not there."""
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            return f.read(most)
+    except OSError:
+        return ""
+
+
+def output(*command):
+    """What a program prints; nothing when it is missing, fails or does not answer."""
+    try:
+        return subprocess.run(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                              env={"PATH": "/usr/sbin:/usr/bin", "LC_ALL": "C.UTF-8"}, timeout=10,
+                              check=True).stdout.decode("utf-8", "replace")
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return ""
+
+
+# --- a picture --------------------------------------------------------------------------------------------------------
+# A list of words and boxes with their places. Two lists are compared before anything is drawn, and only the part where
+# they differ is: drawing is what costs time here, and an installation has a new percentage every second.
+
+W, H = 960, 480                                 # as the device stands
+LEFT, RIGHT, TOP, BOTTOM = 40, 920, 28, 456
+# the colours of the setup's page
+BLACK, WHITE, TEXT, MUTED = "#000000", "#ffffff", "#d7dbe0", "#7d8590"
+ACCENT, OK, WARN = "#f0457e", "#56d364", "#f2b33d"
+CHECK, DOT, DOTS = "\u2713", "\u2022", "\u2026"
+
+
+@functools.lru_cache(maxsize=None)
+def font(size, bold=False):
+    from PIL import ImageFont                   # not before a picture: it takes more memory than all the rest
+    try:
+        return ImageFont.truetype(FONT + ("-Bold.ttf" if bold else ".ttf"), size,
+                                  layout_engine=ImageFont.Layout.BASIC)
+    except OSError:
+        return ImageFont.load_default(size)
+
+
+@functools.lru_cache(maxsize=None)
+def cell(size):
+    """The width of a character: every one of this font, the widest of the one that takes its place."""
+    return max(round(font(size, bold).getlength(c)) for c in "W@" for bold in (False, True))
+
+
+def line(size):
+    return size * 5 // 4
+
+
+@functools.lru_cache(maxsize=1000)
+def printed(character):
+    """The character, or what stands for one the font does not have: the name of a network can hold anything."""
+    if character.isascii() and character.isprintable():
+        return character
+    from PIL import Image, ImageDraw
+
+    def drawn(c):
+        image = Image.new("L", (32, 32))
+        ImageDraw.Draw(image).text((4, 24), c, font=font(20), fill=255, anchor="ls")
+        return image.tobytes()
+    if character.isprintable() and drawn(character) != drawn("\uffff"):
+        return character
+    return {CHECK: "x", DOT: "*", DOTS: "."}.get(character, "?")
+
+
+def wrap(words, columns, lines=1):
+    """Words on so many lines at most, with an ellipsis for what is left out. A long word, as an address can be, is
+    broken after one of its signs rather than leave half a line empty."""
+    out, rest = [], "".join(map(printed, " ".join(words[:1000].split())))
+    if columns < 1:
+        return []
+    while len(rest) > columns and len(out) < lines - 1:
+        half = columns // 2
+        ends = rest.rfind(" ", half, columns + 1), max(rest.rfind(sign, half, columns) for sign in "/-._@") + 1, columns
+        end = next(end for end in ends if end > 0)
+        out.append(rest[:end].rstrip())
+        rest = rest[end:].lstrip()
+    if len(rest) > columns:
+        rest = rest[:columns - 1].rstrip() + printed(DOTS)
+    return out + [rest] if rest else out
+
+
+class Page:
+    """A picture being written from the top down: y is where the next line goes."""
+
+    def __init__(self):
+        self.items, self.y, self.right = [], TOP, RIGHT
+
+    def put(self, x, words, size, colour=TEXT, bold=False):
+        """Words on this line, cut where the page ends. Returns where they end."""
+        for words in wrap(words, (self.right - x) // cell(size)):
+            self.items.append(("text", x, self.y, len(words) * cell(size), line(size), words, size, bold, colour))
+            x += len(words) * cell(size)
+        return x
+
+    def write(self, x, words, size, colour=TEXT, bold=False, lines=1):
+        """Words on this line and on those that follow."""
+        for words in wrap(words, (self.right - x) // cell(size), lines):
+            self.put(x, words, size, colour, bold)
+            self.y += line(size)
+
+    def title(self, more, gap=20):
+        self.put(self.put(LEFT, "Echo Show", 28, WHITE, bold=True) + cell(28), more, 28, MUTED)
+        self.y += line(28) + gap
+
+    def largest(self, words, sizes):
+        """The first of these sizes at which the words are on one line, or the last."""
+        return next((size for size in sizes if len(words) * cell(size) <= self.right - LEFT), sizes[-1])
+
+
+def difference(old, new):
+    """The part of the screen where two pictures differ: left, top, right, bottom. Empty when they are the same."""
+    boxes = [(x, y, x + w, y + h) for _, x, y, w, h, *_ in set(old) ^ set(new)]
+    return tuple(edge(side) for edge, side in zip((min, min, max, max), zip(*boxes)))
+
+
+def paint(items, part=(0, 0, W, H)):
+    """That part of a picture, as an image."""
+    from PIL import Image, ImageDraw
+    left, top, right, bottom = part
+    image = Image.new("RGBA", (right - left, bottom - top), BLACK)
+    pen = ImageDraw.Draw(image)
+    for kind, x, y, w, h, what, *more in items:
+        x, y = x - left, y - top
+        if x >= image.width or y >= image.height or x + w <= 0 or y + h <= 0:
+            continue
+        if kind == "text":
+            size, bold, colour = more           # the box of the large digits is lower, and ends where they stand
+            pen.text((x, y + min(size, h - 1)), what, font=font(size, bold), fill=colour, anchor="ls")
+        elif kind == "box":
+            pen.rectangle((x, y, x + w - 1, y + h - 1), fill=what)
+        elif kind == "qr":
+            pen.rectangle((x, y, x + w - 1, y + h - 1), fill=WHITE)
+            code = Image.new("L", (len(what), len(what)))
+            code.putdata([0 if square == "#" else 255 for row in what for square in row])
+            side = more[0] * len(what)
+            code = code.resize((side, side), Image.Resampling.NEAREST)
+            image.paste(code, (x + (w - side) // 2, y + (h - side) // 2))
+    return image
+
+
+# --- the setup --------------------------------------------------------------------------------------------------------
+# The words, and their order, are those of its own screens (thinksmart-setup, draw_first and draw_checklist). Whatever
+# state.json holds is only ever written on the screen, and what is not of the right type is as if it were not there.
+
+def text(state, key):
+    value = state.get(key)
+    return value if isinstance(value, str) else ""
+
+
+@functools.lru_cache(maxsize=1)
+def qr(payload):
+    """The QR code of a text, one string for each row with "#" for a dark square; None without qrencode."""
+    out = output("qrencode", "-t", "ASCII", "-m", "0", "-l", "M", "-o", "-", "--", payload) if payload else ""
+    rows = tuple(row[::2] for row in out.splitlines() if row.strip())
+    return rows if rows and all(len(row) == len(rows) for row in rows) else None
+
+
+def closing(state):
+    """When the setup closes by itself; nothing while it does not."""
+    try:
+        time.tzset()                            # the time zone is one of the things the setup sets
+        return time.strftime("Without changes the setup closes at %H:%M.", time.localtime(int(state["closes_at"])))
+    except (KeyError, TypeError, ValueError, OverflowError, OSError):
+        return ""
+
+
+def way_in(state, squares, size, gap):
+    """How to get to the page: join the network of the setup, open the address, enter the code."""
+    page = Page()
+    if squares:
+        # As large as the screen is high, in whole pixels. The white around it is part of it, four squares wide or
+        # nearly: without, on a black screen, a phone does not find the QR code.
+        page.items.append(("qr", W - H, 0, H, H, squares, H // (len(squares) + 6)))
+        page.right = W - H - 24
+    if state.get("away") is True:
+        page.write(LEFT, "Nobody is on the setup network. Join again: the page goes on where it was.", min(size, 22),
+                   WARN, lines=4)
+    else:
+        page.title("setup", 0)
+    x, scan = LEFT + 2 * cell(size), "or scan the code (no password)" if squares else "(no password)"
+    for number, words, value, more in (("1", "Join the Wi-Fi", text(state, "ssid"), scan),
+                                       ("2", "If no page opens, go to", text(state, "url"), "")):
+        page.y += gap
+        page.put(LEFT, number, size, ACCENT)
+        page.write(x, words, size)
+        page.write(x, value, size + 2, WHITE, bold=True, lines=3 if size > 20 else 1)
+        page.write(x, more, 20, MUTED)
+    page.y += gap
+    page.put(LEFT, "3", size, ACCENT)
+    page.write(x, "Enter the code", size)
+    page.y += gap // 2
+    large, code = size * 15 // 4, re.findall("[0-9]", text(state, "code"))[:6]
+    wide = max((round(font(large, True).getlength(digit)) for digit in code), default=0)
+    for n, digit in enumerate(code):
+        # in two groups of three, as people remember them
+        page.items.append(("text", x + n * wide + n // 3 * cell(size), page.y, wide, large * 3 // 4 + 2, digit, large,
+                           True, WHITE))
+    page.y += large * 3 // 4 + 2
+    if closing(state):
+        page.y += gap
+        page.write(LEFT, closing(state), 20, MUTED, lines=2)
+    return page
+
+
+MARKS = {"done": (CHECK, OK), "active": (DOT, ACCENT), "error": ("!", WARN), "skipped": ("-", MUTED),
+         "waiting": (" ", TEXT)}
+
+
+def checklist(items, size, lines):
+    """Where the setup is."""
+    page = Page()
+    page.title("setup")
+    x, column = LEFT + 4 * cell(size), LEFT + 16 * cell(size)
+    for item in items:
+        at, top = text(item, "state"), page.y
+        mark, colour = MARKS.get(at, (" ", MUTED))
+        quiet = MUTED if at == "pending" else TEXT
+        page.put(LEFT, f"[{mark}]", size, colour)
+        page.put(x, "".join(wrap(text(item, "label"), 11)), size, quiet)
+        page.write(column, text(item, "text"), size, WHITE if at in ("done", "active") else quiet, lines=lines)
+        page.y = max(page.y, top + line(size))
+        page.write(column, text(item, "detail"), size, MUTED, lines=lines)
+        if isinstance(item.get("percent"), (int, float)):
+            percent = int(min(100, max(0, item["percent"])))
+            full = RIGHT - 5 * cell(size) - column
+            done = full * percent // 100
+            for start, width, shade in ((column, done, WHITE), (column + done, full - done, MUTED)):
+                if width:
+                    page.items.append(("box", start, page.y + size // 2, width, size // 3, shade))
+            page.put(RIGHT - len(f"{percent}%") * cell(size), f"{percent}%", size)
+            page.y += line(size)
+        page.write(column, text(item, "error"), size, WARN, lines=2 * lines)
+        page.y += size // 4
+    return page
+
+
+def steps(state):
+    """The checklist, what to do now, and at the bottom how to get back to the page."""
+    at = text(state, "state")
+    items = state.get("checklist")
+    items = [item for item in items if isinstance(item, dict)][:30] if isinstance(items, list) else []
+    ends = closing(state) if at in ("active", "failed") else ""
+    bottom = BOTTOM - line(20) * (2 if ends else 1)
+    # As large as it all fits. A list that never does loses its first lines, those of what is already done.
+    sizes = [(size, 3, 0) for size in (40, 36, 33, 30, 28, 26, 24, 22, 20)]
+    sizes += [(20, 2, 0)] + [(20, 1, n) for n in range(31)]
+    for size, lines, skip in sizes:
+        page = checklist(items[skip:], size, lines)
+        page.y += 8
+        if at == "failed":
+            page.write(LEFT, "Try it again from the page.", size, WHITE)
+        elif at == "ready":
+            user = text(state, "username")
+            page.put(LEFT, CHECK + " ready", size, OK, bold=True)
+            page.put(LEFT + 16 * cell(size), "log in with" if user else "", size, MUTED)
+            page.y += line(size)
+            if user:
+                login = f"$ ssh {user}@{text(state, 'hostname')}.local"
+                page.write(LEFT, login, page.largest(login, (40, 36, 32, 28)), ACCENT, lines=3)
+            if text(state, "network_address"):
+                page.write(LEFT, "address " + text(state, "network_address"), 20, MUTED)
+            page.write(LEFT, "Done. The setup network turns off in a minute.", 20, MUTED)
+        if page.y + 12 <= bottom:
+            break
+    page.y = bottom
+    page.write(LEFT, ends, 20, MUTED)
+    x = LEFT
+    for words, value in (("", text(state, "url")), ("code ", text(state, "code")), ("Wi-Fi ", text(state, "ssid"))):
+        if value:
+            x = page.put(x, words + value, 20, MUTED) + 3 * cell(20)
+    return page
+
+
+def progress(state):
+    """How far somebody has gone with it. Not whether their phone is near, nor a text: those change by themselves."""
+    items = state.get("checklist")
+    return text(state, "state"), [text(item, "state") for item in items if isinstance(item, dict)] \
+        if isinstance(items, list) else []
+
+
+def setup(state):
+    """The setup, from what it says of itself in state.json."""
+    at = text(state, "state")
+    if at == "waiting" or state.get("away") is True and at in ("active", "failed"):
+        for size, gap in ((26, 24), (26, 18), (26, 13), (24, 12), (24, 8), (22, 10), (20, 8)):
+            page = way_in(state, qr(text(state, "wifi_qr")), size, gap)
+            if page.y <= BOTTOM:
+                break
+    elif at in ("active", "finishing", "failed", "ready"):
+        page = steps(state)
+    else:
+        page = Page()
+        page.title("setup")
+        if text(state, "error"):
+            page.write(LEFT, "! " + text(state, "error"), 28, WARN, lines=8)
+            page.y += 14
+            page.write(LEFT, "Trying again in a moment.", 28)
+        elif at != "stopped":
+            page.write(LEFT, "Starting the setup network...", 28)
+    return page.items
+
+
+# --- the status -------------------------------------------------------------------------------------------------------
+
+def network():
+    """What the device is connected to: the name of the Wi-Fi network or the interface of a cable, and its address.
+    Nothing is asked about the other networks around here: a name can hold a new line, and an address after it."""
+    cards, connecting = {}, False
+    fields = "GENERAL.DEVICE,GENERAL.TYPE,GENERAL.STATE,GENERAL.CONNECTION,GENERAL.CON-UUID,IP4.ADDRESS"
+    for lines in output("nmcli", "-t", "-f", fields, "device", "show").split("\n\n"):
+        card = dict(entry.partition(":")[::2] for entry in lines.split("\n"))
+        state = card.get("GENERAL.STATE", "").partition(" ")[0]
+        if card.get("GENERAL.DEVICE") == "ap0":                     # the setup's own network
+            continue
+        if state == "100":
+            cards.setdefault(card.get("GENERAL.TYPE"), card)
+        elif card.get("GENERAL.TYPE") == "wifi" and state in ("40", "50", "60", "70", "80", "90"):
+            connecting = True
+    card = cards.get("wifi") or cards.get("ethernet") or {}
+    found = {"address": card.get("IP4.ADDRESS[1]", "").partition("/")[0], "connecting": connecting}
+    if "wifi" not in cards:
+        return found | {"cable": card.get("GENERAL.DEVICE", "")}
+    # the name of the network; that of its profile is another thing, and only better than nothing
+    name = output("nmcli", "-t", "-e", "no", "-f", "802-11-wireless.ssid", "connection", "show", "uuid",
+                  card.get("GENERAL.CON-UUID", "")).partition(":")[2].rstrip("\n")
+    return found | {"wifi": name or card.get("GENERAL.CONNECTION") or "?"}
+
+
+def logins():
+    """Who can log in over ssh: root, when there is a key for it, and the accounts of people."""
+    root = ["root"] if re.search(r"^\s*[^#\s]", read("/root/.ssh/authorized_keys"), re.M) else []
+    return root + [user.pw_name for user in pwd.getpwall()
+                   if 1000 <= user.pw_uid <= 59999 and not user.pw_shell.endswith(("nologin", "false"))]
+
+
+def facts(patient):
+    """All that the status says, from the running system. Patient: a network that is not there may still come."""
+    info = network() | {"host": socket.gethostname(), "logins": logins(), "patient": patient,
+                        "version": read(VERSION).partition("\n")[0]}
+    if os.path.exists("/usr/sbin/avahi-daemon"):
+        info["local"] = info["host"].partition(".")[0] + ".local"
+    if not info["logins"] or not patient and not (info.get("wifi") or info.get("cable")):
+        minutes = re.search(r"^OFFLINE_MINUTES=\W?(\d+)", read(SETUP_SETTINGS), re.M)
+        info["opens"] = int(minutes[1]) if minutes else 10
+        info["off"] = output("nmcli", "-t", "-f", "WIFI", "radio").strip() == "disabled"
+        info["restart"] = bool(output(SETUP_NEEDED))
+    return info
+
+
+def status(info):
+    """Is the device on a network, at which address, how to log in; or what to do about it."""
+    page = Page()
+    page.title(info["host"])
+    wifi, cable, address, names, patient = (info.get(key) for key in ("wifi", "cable", "address", "logins", "patient"))
+    missing = None if cable or patient else False                   # is it something to worry about?
+    absent = "switched off" if info.get("off") else "not connected yet" if patient and not cable else "not connected"
+    rows = [("wifi", wifi or absent, bool(wifi) or missing)]
+    rows += [("cable", cable, True)] if cable else []
+    rows += [("address", address or "none", bool(address) or missing),
+             ("login", ", ".join(names) or "nobody", bool(names))]
+    for label, words, good in rows:
+        mark, colour, shade = {True: (CHECK, OK, WHITE), False: ("!", WARN, WARN), None: (" ", MUTED, MUTED)}[good]
+        page.put(LEFT, f"[{mark}]", 28, colour)
+        page.put(LEFT + 4 * cell(28), label, 28)
+        page.put(LEFT + 13 * cell(28), words, 28, shade)
+        page.y += line(28) + 7
+    page.y += 21
+    if not names:
+        page.write(LEFT, "Nobody can log in yet: there is no account, and no ssh key for root.", 28, WARN, lines=2)
+        page.y += 7
+        if info["restart"]:
+            page.write(LEFT, "Restart the device: the setup opens again and asks for the login.", 28, lines=2)
+    elif wifi or cable:
+        page.write(LEFT, "log in from a computer on the same network", 20, MUTED)
+        user = next((name for name in names if name != "root"), "root")
+        ways = [f"$ ssh {user}@{where}" for where in (info.get("local"), address) if where]
+        size = page.largest(max(ways, key=len, default=""), (36, 32, 28, 24, 22))
+        for way in ways:
+            page.write(LEFT, way, size, ACCENT, lines=2)
+        page.y += 10
+        page.write(LEFT, "Another network or account: sudo systemctl start thinksmart-setup", 20, MUTED)
+    elif not patient:
+        if info["off"]:
+            words, command = "To switch the Wi-Fi on:", "$ sudo nmcli radio wifi on"
+        elif info["restart"]:
+            words, command = "Restart the device: the setup opens.", ""
+        elif info["opens"]:
+            words, command = f"If it stays so for {info['opens']} minutes the setup opens here by itself.", ""
+        else:
+            words, command = "To open the setup:", "$ sudo systemctl start thinksmart-setup"
+        page.write(LEFT, words, 28, lines=2)
+        page.write(LEFT, command, 32, ACCENT)
+    if page.y <= BOTTOM - line(20):
+        page.y = BOTTOM - line(20)
+        page.write(LEFT, info["version"].partition(",")[0], 20, MUTED)
+    return page.items
+
+
+# --- the device -------------------------------------------------------------------------------------------------------
+
+class Watches:
+    """inotify, through the C library: Python has nothing for it."""
+    OPEN, CLOSE, CREATE, CHANGE, WRITE = 0x20, 0x08 | 0x10, 0x100, 0x08 | 0x40 | 0x80 | 0x200, 0x02     # sys/inotify.h
+
+    def __init__(self):
+        self.library, self.paths = ctypes.CDLL(None), {}
+        self.file = self.library.inotify_init1(os.O_CLOEXEC | os.O_NONBLOCK)
+
+    def add(self, path, events):
+        """Nothing changes when it is watched already, or is not there."""
+        self.paths[self.library.inotify_add_watch(self.file, os.fsencode(path), events)] = path
+
+    def read(self):
+        """What has changed: pairs of a watched path and a name in it."""
+        data, at, found = os.read(self.file, 1 << 16), 0, []
+        while at < len(data):
+            watch, _, _, length = struct.unpack_from("iIII", data, at)
+            found.append((self.paths.get(watch), os.fsdecode(data[at + 16:at + 16 + length].rstrip(b"\0"))))
+            at += 16 + length
+        return found
+
+
+class Framebuffer:
+    """The memory of the screen, written through mmap: some pages, one of them in sight. The display is never switched
+    off from here (docs/hardware.md, "Screen and touch")."""
+
+    def __init__(self):
+        self.file = os.open(FRAMEBUFFER, os.O_RDWR | os.O_CLOEXEC)
+        self.memory = None
+
+    def look(self):
+        """Its shape, and the page in sight, which is the one to draw on: after an application it may be another."""
+        self.shape = fcntl.ioctl(self.file, 0x4600, bytes(160))                                 # FBIOGET_VSCREENINFO
+        shape = struct.unpack_from("20I", self.shape)
+        self.stride, = struct.unpack_from("I", fcntl.ioctl(self.file, 0x4602, bytes(80)), 48)   # FBIOGET_FSCREENINFO
+        width, height, _, rows, left, top, bits, _, red, reds, _, green, greens, _, blue, blues, *_ = shape
+        self.order = {(16, 8, 0): "BGRA", (0, 8, 16): "RGBA"}.get((red, green, blue))
+        if (width, height, bits, reds, greens, blues) != (H, W, 32, 8, 8, 8) or not self.order:
+            sys.exit(f"echoshow-screen: {FRAMEBUFFER} is {width}x{height} with {bits} bits: red {reds} from {red}, "
+                     f"green {greens} from {green}, blue {blues} from {blue}. This program draws on {H}x{W} with 32 "
+                     "bits, a byte for each colour and green in the middle")
+        self.left, self.pages, self.page = left * 4, rows // W, top // W
+        self.memory = self.memory or mmap.mmap(self.file, rows * self.stride)
+
+    def show(self, page):
+        """Another page in sight."""
+        self.page = page
+        shape = self.shape[:20] + struct.pack("I", page * W) + self.shape[24:]
+        fcntl.ioctl(self.file, 0x4606, shape)                                                   # FBIOPAN_DISPLAY
+
+    def close(self):
+        if self.memory:
+            self.memory.close()
+        os.close(self.file)
+
+    def copy(self, image, left, top, page):
+        """An image to its place on a page, turned: the panel is upright, its top at the left of who looks at it."""
+        from PIL import Image
+        pixels = image.transpose(Image.Transpose.ROTATE_270).tobytes("raw", self.order)
+        width, at = image.height * 4, (page * W + left) * self.stride + self.left + (H - top - image.height) * 4
+        for row in range(image.width):
+            self.memory[at:at + width] = pixels[row * width:(row + 1) * width]
+            at += self.stride
+
+
+def ask_for_page(file):
+    """The page in sight, whichever it is now, asked for. Until somebody asks for one the kernel leaves the screen as
+    the bootloader had it, with red and blue exchanged (docs/hardware.md), and an application may never do it. Once is
+    enough: ASKED tells this program so when it starts itself again too."""
+    fcntl.ioctl(file, 0x4606, fcntl.ioctl(file, 0x4600, bytes(160)))        # FBIOPAN_DISPLAY, FBIOGET_VSCREENINFO
+    os.environ[ASKED] = "yes"
+
+
+def light(level=None):
+    """The backlight: how bright it is, or to make it so."""
+    if level is None:
+        return int(read(f"{BACKLIGHT}/brightness") or 0)
+    try:
+        with open(f"{BACKLIGHT}/brightness", "w", encoding="ascii") as f:
+            f.write(str(int(min(level, int(read(f"{BACKLIGHT}/max_brightness") or 255)))))
+    except (OSError, ValueError) as error:
+        log(f"backlight: {error}")
+
+
+def touch_panel():
+    """The touch panel, if there is one."""
+    for path in glob.glob(f"{INPUT_CLASS}/event*/device/name"):
+        if read(path).strip() == TOUCH_PANEL:
+            try:
+                return os.open(f"{INPUT}/{path.split('/')[-3]}", os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC)
+            except OSError as error:
+                log(f"touch panel: {error}")
+    return None
+
+
+def applications():
+    """The other processes that can draw: with the framebuffer open for writing, or in their memory after closing it.
+    Who can only read it is taking a picture."""
+    drawing = re.compile(rf" .w\S+ .* {re.escape(FRAMEBUFFER)}\n")
+    found = {path.split("/")[2] for path in glob.iglob("/proc/[0-9]*/maps") if drawing.search(read(path, -1))}
+    for path in glob.iglob("/proc/[0-9]*/fd/*"):
+        try:
+            if os.readlink(path) == FRAMEBUFFER and os.lstat(path).st_mode & stat.S_IWUSR:
+                found.add(path.split("/")[2])
+        except OSError:                         # closed in the meantime
+            pass
+    return found - {str(os.getpid())}
+
+
+def called(processes):
+    return ", ".join(f"{read(f'/proc/{process}/comm').strip()} ({process})" for process in processes)
+
+
+def setup_runs():
+    """Its folder is there from before it starts until after it has stopped."""
+    return os.path.isdir(os.path.dirname(STATE))
+
+
+def uncover():
+    """The application that was under the setup is in sight again, with the light it wants. If there was one."""
+    page, level, *covered = read(COVERED).split() or ("", "")
+    if covered and applications().intersection(covered):
+        framebuffer = Framebuffer()
+        framebuffer.look()
+        framebuffer.show(int(page))
+        framebuffer.close()
+        light(int(level))
+    if covered:
+        os.unlink(COVERED)                      # at the end: who is stopped before does it again
+
+
+def setting(name, default):
+    """A number of /etc/default/echoshow-screen."""
+    try:
+        return max(0, float(os.environ[name]))
+    except (KeyError, ValueError):
+        return default
+
+
+class Screen:
+    """The screen while no application has it, or while the setup covers the one that does."""
+
+    def __init__(self):
+        now = time.monotonic()
+        self.watches = Watches()
+        self.watches.add(FRAMEBUFFER, Watches.OPEN | Watches.CLOSE)
+        self.watches.add(f"{BACKLIGHT}/brightness", Watches.WRITE)
+        self.framebuffer = Framebuffer()
+        self.framebuffer.look()
+        self.page = self.framebuffer.page       # the one to draw on
+        self.full, self.dim = (int(min(setting(name, level), int(read(f"{BACKLIGHT}/max_brightness") or 255)))
+                               for name, level in (("BRIGHTNESS", 110), ("DIM_BRIGHTNESS", 10)))
+        self.minutes = setting("OFF_AFTER_MINUTES", 5)
+        self.look_at = now + SETTLE             # when to see who has the framebuffer; None while nobody touches it
+        self.ask_at = None                      # when to ask about the network again
+        self.step = None                        # how far the setup was in the last picture
+        self.dim_at = None                      # when to lower the light
+        self.used_at = now                      # the last touch, or the last change that counts as one
+        self.lost_at = None                     # since when there is no network
+        self.state = self.info = None           # what is shown: the setup, or else the status
+        self.changed, self.shown = True, None   # is there something to draw, and what is on the screen
+        self.level = self.panel = None
+        self.own = False                        # is the next change of the light the one made here
+        self.users = set()                      # the application that has the framebuffer
+        self.covers = False                     # is it under the setup
+        self.selector = selectors.DefaultSelector()
+        self.selector.register(self.watches.file, selectors.EVENT_READ, self.on_files)
+        addresses = socket.socket(socket.AF_NETLINK, socket.SOCK_RAW, socket.NETLINK_ROUTE)
+        addresses.setblocking(False)
+        addresses.bind((0, 0x10))               # RTMGRP_IPV4_IFADDR; those of IPv6 are announced again all the time
+        self.selector.register(addresses, selectors.EVENT_READ, self.on_addresses)
+        self.watches.add(INPUT, Watches.CREATE)
+        self.find_panel()
+        self.watches.add(os.path.dirname(os.path.dirname(STATE)), Watches.CREATE)
+        self.read_state()
+
+    def on_files(self, _):
+        changes = self.watches.read()
+        for path, name in changes:
+            if path == FRAMEBUFFER:
+                self.look_at = time.monotonic() + SETTLE
+            elif path == INPUT:
+                self.find_panel()
+            elif name in STATE.split("/")[-2:]:
+                self.read_state()
+        if any(path == f"{BACKLIGHT}/brightness" for path, _ in changes):
+            self.on_light()
+
+    def on_light(self):
+        """Somebody has changed it, or this program. What an application asks for while it is under the setup is for
+        later: now it is the setup that must be read."""
+        level, own, self.own = light(), self.own, False
+        if self.covers and not (own and level == self.level):
+            if self.level is not None:          # before the first picture the light is still the application's
+                self.shine_at(self.level)
+            self.remember(level)
+
+    def on_addresses(self, addresses):
+        try:
+            addresses.recv(1 << 16)
+        except OSError:                         # some were lost, because they were too many: it is all the same
+            pass
+        self.ask_at = time.monotonic() + ADDRESSES
+
+    def on_touch(self, panel):
+        try:
+            os.read(panel, 24 * 64)             # struct input_event, and whatever it says somebody is there
+        except OSError:                         # the device is gone
+            self.selector.unregister(panel)
+            os.close(panel)
+            self.panel = None
+            return
+        self.used_at = time.monotonic()
+        if self.level == 0:
+            self.info = None                    # an account or the host name may have changed while it was dark
+
+    def find_panel(self):
+        if self.panel is None:
+            self.panel = touch_panel()
+            if self.panel is not None:
+                self.selector.register(self.panel, selectors.EVENT_READ, self.on_touch)
+                self.grab(self.covers)
+
+    def grab(self, alone):
+        """What is touched is for this program alone, while the setup covers an application; or for everybody."""
+        if self.panel is not None:
+            try:
+                fcntl.ioctl(self.panel, 0x40044590, int(alone))         # EVIOCGRAB
+            except OSError as error:
+                if error.errno not in (errno.EBUSY, errno.EINVAL):      # it is so already
+                    log(f"touch panel: {error}")
+
+    def read_state(self):
+        """What the setup says of itself; None while it does not run. A file that makes no sense changes nothing."""
+        self.watches.add(os.path.dirname(STATE), Watches.CHANGE)
+        try:
+            state = json.loads(read(STATE))
+        except (ValueError, RecursionError):
+            state = None
+        if not isinstance(state, dict):
+            state = self.state or {} if os.path.exists(STATE) else None
+        if state != self.state:
+            self.state, self.info, self.changed = state, None, True
+
+    def look(self):
+        """Who has the framebuffer, after somebody has opened or closed it."""
+        self.look_at, users = None, applications()
+        if self.covers and self.users & users:
+            self.users &= users                 # no other page is lost, whoever else may have come
+        else:
+            self.users = users
+            self.begin()
+
+    def begin(self):
+        """Nothing of ours is on the screen: whoever had it may have drawn something, or changed the light."""
+        self.grab(False)
+        self.framebuffer.look()
+        self.page, self.covers, self.shown, self.level, self.changed = self.framebuffer.page, False, None, None, True
+
+    def cover(self, now):
+        """The setup over an application: on the next page, because the application draws on the one that was in sight
+        when it opened the framebuffer. No brighter than it was, or somebody may be sleeping, but enough to read the
+        code."""
+        self.covers, level = True, light()
+        self.under, self.page = self.page, (self.page + 1) % self.framebuffer.pages
+        self.used_at = now - (0 if level >= self.full else self.minutes * 60)
+        self.remember(level)
+        self.grab(True)
+        log(f"the setup covers {called(self.users)}")
+
+    def remember(self, level):
+        with open(f"{COVERED}.new", "w", encoding="ascii") as f:
+            print(self.under, level, *self.users, file=f)
+        os.replace(f"{COVERED}.new", COVERED)
+
+    def ask(self, now):
+        """The status, from the system."""
+        patient = now < (self.lost_at or now) + PATIENCE
+        self.info, self.ask_at, self.changed = facts(patient), None, True
+        if self.info.get("wifi") or self.info.get("cable"):
+            self.lost_at = None
+        elif patient:
+            self.lost_at = self.lost_at or now
+            self.ask_at = self.lost_at + PATIENCE
+        if self.info["connecting"] and self.level != 0:         # when it is dark a touch asks again
+            self.ask_at = now + CONNECTING
+
+    def draw(self, now):
+        """What is not on the screen yet."""
+        self.changed = False
+        picture = status(self.info) if self.state is None else setup(self.state)
+        part = (0, 0, W, H) if self.shown is None else difference(self.shown, picture)
+        if not part:
+            return
+        image = paint(picture, part)
+        self.listen(0)
+        if self.look_at is not None:            # somebody has opened the framebuffer in the meantime
+            self.changed = True
+            return
+        self.framebuffer.copy(image, *part[:2], self.page)
+        if self.framebuffer.page != self.page:
+            self.framebuffer.show(self.page)
+        if ASKED not in os.environ:
+            ask_for_page(self.framebuffer.file)
+        self.shown = picture
+        del image
+        self.watches.library.malloc_trim(0)     # a picture is two megabytes, and twice that while it is turned
+        # A change keeps a bright screen bright. One that is dark, or dimmed, is made bright only by somebody who goes
+        # on with the setup on its page: networks and phones go and come at night too, and it opens by itself.
+        before, self.step = self.step, progress(self.state or {})
+        gone_on = self.step != before and self.step[0] in ("active", "finishing", "failed", "ready")
+        if self.level == self.full or gone_on:
+            self.used_at = now
+
+    def shine(self):
+        """The light that the screen should have now, and when it should be another."""
+        level, self.dim_at = self.full, None
+        if self.minutes:
+            self.dim_at = self.used_at + self.minutes * 60
+            if time.monotonic() >= self.dim_at:
+                level, self.dim_at = 0 if self.state is None else min(self.full, self.dim), None
+        if level != self.level and self.shown:
+            self.listen(0)
+            if self.look_at is None:            # or the light is whose has opened the framebuffer in the meantime
+                self.shine_at(level)
+
+    def shine_at(self, level):
+        light(level)
+        self.level, self.own = level, True
+
+    def listen(self, timeout):
+        for key, _ in self.selector.select(timeout):
+            key.data(key.fileobj)
+
+    def wait(self):
+        """Until something happens, or something is due."""
+        if self.look_at is not None:
+            due = [self.look_at]
+        elif self.users and self.state is None:
+            due = [0] if self.covers else []    # it is under a setup that has closed; or that is starting or stopping
+        elif self.changed:
+            due = [0]
+        else:
+            due = [at for at in (self.dim_at, self.ask_at if self.state is None else None) if at is not None]
+        self.listen(min(86400, max(0, min(due) - time.monotonic())) if due else None)
+
+    def run(self):
+        while True:
+            self.wait()
+            now = time.monotonic()
+            if self.look_at is not None:
+                if now < self.look_at:
+                    continue                    # somebody may be taking the screen: hands off until it is clear
+                self.look()
+            if self.users and self.state is None:
+                if self.covers:
+                    self.grab(False)            # before it is in sight, or its first touch would be lost
+                    uncover()
+                    self.begin()
+                if not setup_runs():
+                    self.framebuffer.close()    # now, or the shell would take it for the application's
+                    step_aside()
+                continue
+            if self.users and not self.covers:
+                self.cover(now)
+            self.shine()
+            if self.state is None and (self.info is None or self.ask_at is not None and now >= self.ask_at):
+                self.ask(now)
+            if self.changed:
+                self.draw(now)
+            self.shine()
+
+
+def step_aside():
+    """An application has the screen: out of its way, and out of the memory. A shell in our place, with a tenth of it,
+    waits for somebody to close the framebuffer, or for the setup, and starts this program again to see."""
+    if ASKED not in os.environ:                 # it was here before our first picture
+        with open(FRAMEBUFFER, "rb") as f:
+            ask_for_page(f)
+    watches, command = Watches(), sys.orig_argv
+    watches.add(os.path.dirname(os.path.dirname(STATE)), Watches.CREATE)            # the first is 1
+    watches.add(FRAMEBUFFER, Watches.CLOSE)                                         # and this one 2
+    if (users := applications()) and not setup_runs():          # or that has changed while we were getting ready
+        log(f"{called(users)} has the screen")
+        os.set_blocking(watches.file, True)
+        os.dup2(watches.file, 0)
+        # Others create things next to the setup's folder, a file for every login by ssh: not worth a start.
+        command = ["/bin/sh", "-c", """until [ -d "$0" ]; do
+                                           seen=$(dd bs=4096 count=1 2> /dev/null) || break
+                                           case $seen in *\2*) break;; esac
+                                       done
+                                       exec "$@" < /dev/null""", os.path.dirname(STATE), *command]
+    os.execvp(command[0], command)
+
+
+def run():
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit())
+    uncover()                                   # when it was killed so badly that nobody has done it
+    if applications() and not setup_runs():
+        step_aside()
+    try:
+        Screen().run()
+    finally:
+        uncover()
+        if not applications():
+            light(0)
+
+
+# --- examples ---------------------------------------------------------------------------------------------------------
+
+def examples():
+    """Pictures with invented data: the setup's own examples, the status, and what is awkward to fit."""
+    ssid, url = "echoshow-setup-a1b2c3", "http://10.42.0.1/"
+    base = {"version": 2, "ssid": ssid, "address": "10.42.0.1", "url": url, "wifi_qr": f"WIFI:T:nopass;S:{ssid};;",
+            "code": "482915", "error": "", "checklist": [], "network": "Home", "network_address": "198.51.100.7",
+            "hostname": "echoshow-a1b2c3", "username": "alex", "closes_at": None}
+
+    def item(label, state, words="", **more):
+        return {"label": label, "state": state, "text": words, "detail": "", "error": "", "percent": None} | more
+    opened, wifi, login = (item("page opened", "done"), item("wifi", "done", "Home"),
+                           item("login", "done", "alex, 2 keys"))
+    name, zone = item("name", "done", "kitchen-display"), item("time zone", "done", "Europe/Berlin")
+    waiting, app = "waiting on the page", "home-companion"
+    later = [item("login", "pending"), item("apps", "pending")]
+    down, closes = {"ssid": "", "url": "", "code": "", "wifi_qr": ""}, {"closes_at": 1800000000}
+    wide, long_user = "\u5bb6\u5ead" * 5 + "W@" * 11, "a-user-name-of-32-letters-abcdef"
+    long_host = "a-host-name-as-long-as-they-can-be-which-is-sixty-three-letters"
+    setups = {
+        "starting": ("starting", [], down),
+        "error": ("error", [], down | {"error": "The setup network did not start: no second Wi-Fi interface: Device or "
+                                                "resource busy (-16)"}),
+        "waiting": ("waiting", [], {}),
+        "waiting-closes": ("waiting", [], closes),
+        "waiting-no-qr": ("waiting", [], {"wifi_qr": ""} | closes),
+        "away": ("active", [], {"away": True}),
+        "away-closes": ("failed", [], {"away": True} | closes),
+        "wifi": ("active", [opened, item("wifi", "waiting", waiting)] + later, {}),
+        "wifi-connected": ("active", [opened, item("wifi", "waiting", "connected to Home, " + waiting)] + later,
+                           closes),
+        "wifi-trying": ("active", [opened, item("wifi", "active", "trying Home")] + later, {}),
+        "wifi-error": ("active", [opened, item("wifi", "error", "Home", error="Home gave no answer: most likely this "
+                                               "password is wrong.")] + later, {}),
+        "login": ("active", [opened, wifi, item("login", "waiting", waiting), item("apps", "pending")], {}),
+        "apps": ("active", [opened, wifi, login, item("apps", "waiting", waiting)], {}),
+        "finish-login": ("finishing", [wifi, item("login", "active", "creating alex"),
+                                       item("name", "pending", "kitchen-display"),
+                                       item("time zone", "pending", "Europe/Berlin"),
+                                       item("apps", "pending", app)], {}),
+        "finish-apps": ("finishing", [wifi, login, name, zone,
+                                      item("apps", "active", app, detail="downloading v0.6.0", percent=38)], {}),
+        "failed": ("failed", [wifi, login, name, zone,
+                              item("apps", "error", app, error="https://downloads.example.org/home-companion/releases/"
+                                                               "latest: HTTP 503")], closes),
+        "ready": ("ready", [wifi, login, name, zone, item("apps", "done", app + " 0.6.0")],
+                  {"hostname": "kitchen-display"}),
+        "seven": ("finishing", [wifi, login, name, zone, item("apps", "done", app + " 0.6.0"),
+                                item("apps", "active", "music-box", detail="installing the packages it needs",
+                                     percent=100),
+                                item("apps", "pending", "weather-station")], {}),
+        "long-names": ("finishing", [item("wifi", "done", wide), item("login", "done", long_user + ", 12 keys"),
+                                     item("name", "active", long_host), item("apps", "pending", app)], {}),
+        "long-error": ("failed", [wifi, login, name, zone,
+                                  item("apps", "error", app, error="https://downloads.example.org/releases/v0.6.0/"
+                                       + "home-companion_0.6.0_arm64" * 9 + ".deb: HTTP 503")], closes),
+        "long-ready": ("ready", [item("wifi", "done", wide), login, item("name", "done", long_host), zone,
+                                 item("apps", "done", app)], {"hostname": long_host, "username": long_user}),
+    }
+    known = {name: base | {"state": state, "checklist": items} | more for name, (state, items, more) in setups.items()}
+    base = {"host": "kitchen-display", "local": "kitchen-display.local", "logins": ["alex"], "opens": 10,
+            "patient": False, "off": False, "restart": False,
+            "version": "echo-show-debian v1.0 for Echo Show 5 (1st gen)"}
+    online = {"wifi": "Home", "address": "198.51.100.7"}
+    return known | {name: base | more for name, more in {
+        "status": online,
+        "status-root": online | {"logins": ["root", "alex"], "host": "echoshow-a1b2c3",
+                                 "local": "echoshow-a1b2c3.local"},
+        "status-cable": {"cable": "usb0", "address": "169.254.7.31", "logins": ["root"], "version": base["version"]
+                         + ", with personal settings: do not pass it on"},
+        "status-connecting": {"patient": True},
+        "status-offline": {},
+        "status-offline-never": {"opens": 0},
+        "status-switched-off": {"off": True},
+        "status-nobody": online | {"logins": [], "restart": True},
+        "status-long": online | {"wifi": wide, "host": long_host, "local": long_host + ".local", "logins": [long_user]},
+    }.items()}
+
+
+def render(arguments):
+    options, known = dict(zip(arguments, arguments[1:])), examples()
+    if "--list" in arguments:
+        print(*known, sep="\n")
+        return
+    name = options.get("--state", "waiting")
+    try:
+        what = json.loads(read(options["--file"])) if "--file" in options else known.get(name)
+    except ValueError as error:
+        sys.exit(f"echoshow-screen: {options['--file']} is not what the setup writes: {error}")
+    if not isinstance(what, dict):
+        sys.exit(f"echoshow-screen: nothing to draw. The examples are {' '.join(known)}")
+    paint(status(what) if "host" in what else setup(what)).convert("RGB").save(options.get("--out", name + ".png"))
+
+
+if __name__ == "__main__":
+    if sys.argv[1:] == ["run"]:
+        run()
+    elif sys.argv[1:] == ["uncover"]:
+        uncover()
+    elif sys.argv[1:2] == ["render"]:
+        render(sys.argv[2:])
+    else:
+        sys.exit(__doc__.strip())

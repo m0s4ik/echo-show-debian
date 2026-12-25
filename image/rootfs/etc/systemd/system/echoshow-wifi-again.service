@@ -1,0 +1,18 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-FileCopyrightText: 2026 Andrea Mattera
+# NetworkManager takes a handshake cut short (a weak signal, a router that is still starting) for a wrong password, and
+# leaves that network alone until somebody types it again. Here nobody does: while wlan0 has no network, this tries the
+# last one used of those in sight, and then the image's own, which NetworkManager does not recognize by itself when it is
+# hidden or WPA3 only. Not a secret agent that is always there to answer: with a password that really is wrong it would be
+# asked again every few seconds, for ever, and the device would never go back to a network it knows. Nothing once
+# somebody has entered the code of the setup from a phone, which may be trying another network; before that it goes on,
+# as the setup closes only when the network is back.
+[Unit]
+Description=Wi-Fi again, when NetworkManager has given it up
+
+[Service]
+Type=oneshot
+ExecCondition=/bin/sh -c '! grep -qsE "step.: .(wifi|login|apps|finish)" /run/thinksmart-setup/state.json'
+ExecStart=-/bin/sh -c 'case $(nmcli -g GENERAL.STATE device show wlan0) in 30*) nmcli -w 45 device connect wlan0 || grep -qsE "step.: .(wifi|login|apps|finish)" /run/thinksmart-setup/state.json || nmcli -w 45 connection up id wifi ifname wlan0 ;; esac'
+# nothing in the journal for a start every two minutes
+LogLevelMax=notice

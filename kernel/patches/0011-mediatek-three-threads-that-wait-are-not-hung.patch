@@ -1,0 +1,58 @@
+From: Andrea Mattera <26578395+m0s4ik@users.noreply.github.com>
+Subject: mediatek: three threads that wait are not hung tasks
+
+GCPU, dynamic_boost and display_esd_check wait for ever, in a way that counts as
+a hung task. Every two minutes each takes one of the ten warnings the kernel
+has: ten minutes after the start there are none left, and a program blocked by
+the Wi-Fi, the sound or the disk leaves no trace.
+
+Wait a minute at a time for the semaphore, which has to be taken in any case;
+let dynamic_boost sleep as any idle thread does; and create display_esd_check
+only for the panels that need it: for the others it was never started.
+
+SPDX-License-Identifier: GPL-2.0-only
+---
+--- a/drivers/misc/mediatek/dynamic_boost/dynamic_boost.c
++++ b/drivers/misc/mediatek/dynamic_boost/dynamic_boost.c
+@@ -263,7 +263,8 @@ static int dboost_dvfs_hotplug_thread(void *ptr)
+ 		dboost.last_req_mode = set_mode;
+ 
+ 		while (!atomic_read(&dboost.event))
+-			wait_event(dboost.wq, atomic_read(&dboost.event));
++			wait_event_interruptible(dboost.wq,
++					atomic_read(&dboost.event));
+ 
+ 		atomic_dec(&dboost.event);
+ 	}
+--- a/drivers/misc/mediatek/mtee/tz_sys_ipc.c
++++ b/drivers/misc/mediatek/mtee/tz_sys_ipc.c
+@@ -161,7 +161,9 @@ int KREE_ServSemaphoreDown(u32 op, u8 param[REE_SERVICE_BUFFER_SIZE])
+ 	in = (unsigned long *) &param[0];
+ 	sema = (struct semaphore *)*in;
+ 
+-	down(sema);
++	/* as down(), and not a hung task: the wait can be for ever */
++	while (down_timeout(sema, 60 * HZ))
++		;
+ 
+ 	return TZ_RESULT_SUCCESS;
+ }
+--- a/drivers/misc/mediatek/video/mt8163/videox/primary_display.c
++++ b/drivers/misc/mediatek/video/mt8163/videox/primary_display.c
+@@ -5321,13 +5321,12 @@ int primary_display_init(char *lcm_name, unsigned int lcm_fps)
+ /* this should remove? for video mode when LK has start path */
+ 
+ #ifdef MTK_FB_ESD_ENABLE
+-	primary_display_esd_check_task =
+-		kthread_create(primary_display_esd_check_worker_kthread, NULL,
+-			       "display_esd_check");
+ 	init_waitqueue_head(&esd_ext_te_wq);
+ 	init_waitqueue_head(&esd_check_task_wq);
+ 	if (_need_do_esd_check()) {
+-		wake_up_process(primary_display_esd_check_task);
++		primary_display_esd_check_task =
++			kthread_run(primary_display_esd_check_worker_kthread,
++				    NULL, "display_esd_check");
+ 		/* primary_display_esd_check_enable(1); */
+ 	}
+ 

@@ -1,0 +1,15 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-FileCopyrightText: 2026 Andrea Mattera
+[Unit]
+Description=Serial console and network over the USB port
+ConditionPathIsDirectory=/sys/class/udc
+After=sys-kernel-config.mount systemd-machine-id-commit.service
+Wants=sys-kernel-config.mount
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/echoshow-usb
+
+[Install]
+WantedBy=multi-user.target

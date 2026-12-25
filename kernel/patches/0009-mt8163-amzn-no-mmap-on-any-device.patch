@@ -1,0 +1,53 @@
+From: Andrea Mattera <26578395+m0s4ik@users.noreply.github.com>
+Subject: ASoC: mt8163-amzn: no mmap on any device, and none of the first
+
+What 0003 closes for the speaker is open in fifteen more devices of the card,
+from hw:0,0 on: they say their ring can be mapped, and their page callback
+returns the page of a pointer that is never set. It does not stop the kernel,
+as we thought: it is the first page of the memory (0x40000000), which the
+kernel uses as any other. Whoever is in the group audio can read and write it,
+and PulseAudio and PipeWire, left to themselves, map hw:0,0 and put silence
+there: over a piece of a library, in a test in QEMU.
+
+Take the mapping away where every device of the card passes, once its driver
+has said what it can do. Those of the speaker, the microphones and the routing
+do not offer it.
+
+And refuse to open hw:0,0. Without the mapping a program would write to it with
+copy_from_user(), into the SRAM: the way to stop the kernel that 0002 closes
+for the speaker, on whose hardware it plays.
+
+SPDX-License-Identifier: GPL-2.0-only
+---
+--- a/sound/soc/mediatek/mt_soc_audio_8163_amzn/mt_soc_machine.c
++++ b/sound/soc/mediatek/mt_soc_audio_8163_amzn/mt_soc_machine.c
+@@ -509,6 +509,12 @@ static int linein_adc_enab = LINEIN_ADC_DIS;
+ 
+ static int mtmachine_startup(struct snd_pcm_substream *substream)
+ {
++	/*
++	 * The page callback of these drivers returns the page of a pointer
++	 * that is never set: the first page of the memory, whoever is using it.
++	 */
++	substream->runtime->hw.info &= ~(SNDRV_PCM_INFO_MMAP |
++					 SNDRV_PCM_INFO_MMAP_VALID);
+ 	return 0;
+ }
+ 
+--- a/sound/soc/mediatek/mt_soc_audio_8163_amzn/mt_soc_pcm_dl1.c
++++ b/sound/soc/mediatek/mt_soc_audio_8163_amzn/mt_soc_pcm_dl1.c
+@@ -288,6 +288,14 @@ static int mtk_pcm_dl1_open(struct snd_pcm_substream *substream)
+ 	int ret = 0;
+ 	struct snd_pcm_runtime *runtime = substream->runtime;
+ 
++	/*
++	 * The first device of the card, which programs try when nobody has
++	 * told them which one. It is not the speaker: that is the last one
++	 * (mt_soc_pcm_dl1_i2s0Dl1), on the same hardware, and here are the
++	 * faults that have been corrected there.
++	 */
++	return -ENODEV;
++
+ 	PRINTK_AUDDRV("mtk_pcm_dl1_open\n");
+ 
+ 	AfeControlSramLock();

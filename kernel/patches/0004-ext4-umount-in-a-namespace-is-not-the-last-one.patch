@@ -1,0 +1,24 @@
+From: Andrea Mattera <26578395+m0s4ik@users.noreply.github.com>
+Subject: ext4: an umount in one namespace is not the last one
+
+An addition of Android writes an error in the log and the superblock on the
+disk whenever a file system is unmounted while it is still mounted somewhere
+else. On Android that happens when it switches off; with systemd it happens
+many times at every start, because most services have a mount namespace of
+their own.
+
+Keep it for a forced umount only.
+
+SPDX-License-Identifier: GPL-2.0-only
+---
+--- a/fs/ext4/super.c
++++ b/fs/ext4/super.c
+@@ -4970,7 +4970,7 @@ static void ext4_umount_end(struct super_block *sb, int flags)
+ 	 * namespace, ext4 won't do put_super() which triggers fsck in the
+ 	 * next boot.
+ 	 */
+-	if ((flags & MNT_FORCE) || atomic_read(&sb->s_active) > 1) {
++	if (flags & MNT_FORCE) {
+ 		ext4_msg(sb, KERN_ERR,
+ 			"errors=remount-ro for active namespaces on umount %x",
+ 						flags);

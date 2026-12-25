@@ -1,0 +1,129 @@
+From: Andrea Mattera <26578395+m0s4ik@users.noreply.github.com>
+Subject: ASoC: mt8163-amzn: the microphones are back when their power is
+
+The latch behind the mute button cuts the power of the microphones and of their
+converter. When a press gives it back every register of the converter is at its
+reset value, and nothing sets it up before the next time a stream is opened. It
+gives the clock too, so what is open stands still, without even silence: a
+program that records all the time, as a voice assistant does, waits from then
+on, and somebody has to restart it.
+
+When the power is back, stop the stream that is open as if it had overrun. That
+happens now and then to everybody who records, and the answer is always the
+same: prepare it and go on. In prepare set the converter up, with what was used
+to open it, before ASoC starts the path. The program loses some 200 ms.
+
+SPDX-License-Identifier: GPL-2.0-only
+---
+--- a/sound/soc/mediatek/mt_soc_audio_8163_amzn/mt_soc_machine.c
++++ b/sound/soc/mediatek/mt_soc_audio_8163_amzn/mt_soc_machine.c
+@@ -294,6 +294,37 @@ static int cronos_irq_probe(struct snd_soc_card *card)
+ #endif
+ 
+ #ifdef CONFIG_GATING
++/*
++ * The latch takes the power from the converter too, and its registers are at
++ * their reset values when it is back. It gives the clock as well, so a stream
++ * that was running stands still for good. It is stopped as after an overrun,
++ * which a program answers by preparing it again, and prepare sets the converter
++ * up as when the stream was opened.
++ */
++static DEFINE_MUTEX(mic_mutex);
++static struct snd_pcm_substream *mic_substream;	/* from hw_params to hw_free */
++static struct snd_pcm_hw_params mic_params;
++static bool mic_lost_power;	/* since the converter was set up */
++
++static void mic_power_is_back(void)
++{
++	snd_pcm_state_t state;
++
++	usleep_range(10000, 11000);	/* for the converter to come up */
++
++	mutex_lock(&mic_mutex);
++	mic_lost_power = true;
++	if (mic_substream) {
++		snd_pcm_stream_lock_irq(mic_substream);
++		state = mic_substream->runtime->status->state;
++		if (state == SNDRV_PCM_STATE_RUNNING ||
++				state == SNDRV_PCM_STATE_PREPARED)
++			snd_pcm_stop(mic_substream, SNDRV_PCM_STATE_XRUN);
++		snd_pcm_stream_unlock_irq(mic_substream);
++	}
++	mutex_unlock(&mic_mutex);
++}
++
+ /***********************************************************************
+  * gating_mode_mic_callback
+  * mic callback function for gating mode
+@@ -305,6 +336,7 @@ static int gating_mode_mic_callback(struct notifier_block *nb, unsigned long eve
+ 	if (event == (unsigned long)UNGATED) {
+ 		/* enable MIC */
+ 		AudDrv_GPIO_MIC_Enable_Select(true);
++		mic_power_is_back();
+ 		pr_info("%s: enable MIC with gating mode callback, event=%lu \n", __func__, event);
+ 	} else if(event == (unsigned long)GATED) {
+ 		/* disable MIC */
+@@ -533,6 +565,12 @@ static int tlv3101_hw_params(struct snd_pcm_substream *substream,
+ 	}
+ 
+ #ifdef CONFIG_GATING
++	mic_params = *params;
++	mutex_lock(&mic_mutex);
++	mic_substream = substream;
++	mic_lost_power = false;
++	mutex_unlock(&mic_mutex);
++
+ 	/*
+ 	 * The privacy latch cuts power to the microphone path, and the button that releases it only
+ 	 * feeds the notifier when the state pin has already changed by the time the release is
+@@ -577,9 +615,49 @@ static int tlv3101_hw_params(struct snd_pcm_substream *substream,
+ 	return 0;
+ }
+ 
++#ifdef CONFIG_GATING
++static int tlv3101_hw_free(struct snd_pcm_substream *substream)
++{
++	mutex_lock(&mic_mutex);
++	mic_substream = NULL;
++	mutex_unlock(&mic_mutex);
++	return 0;
++}
++
++static int tlv3101_prepare(struct snd_pcm_substream *substream)
++{
++	struct snd_soc_pcm_runtime *rtd = substream->private_data;
++	struct snd_pcm_hw_params params = mic_params;
++	int ret;
++
++	if (!mic_lost_power)
++		return 0;
++
++	/* as closed and opened: ASoC starts the path after this */
++	snd_soc_dapm_stream_event(rtd, substream->stream,
++				  SND_SOC_DAPM_STREAM_STOP);
++	ret = tlv3101_hw_params(substream, &params);
++	if (ret < 0)
++		return ret;
++	return soc_dai_hw_params(substream, &params, rtd->codec_dai);
++}
++
++static int tlv3101_trigger(struct snd_pcm_substream *substream, int cmd)
++{
++	/* the power came back during prepare, which has to be done again */
++	if (cmd == SNDRV_PCM_TRIGGER_START && mic_lost_power)
++		return -EPIPE;
++	return 0;
++}
++#endif
++
+ static struct snd_soc_ops tlv3101_machine_ops = {
+ 	.startup = mtmachine_startup,
+-	.prepare = mtmachine_prepare,
++#ifdef CONFIG_GATING
++	.prepare = tlv3101_prepare,
++	.trigger = tlv3101_trigger,
++	.hw_free = tlv3101_hw_free,
++#endif
+ 	.hw_params = tlv3101_hw_params,
+ };
+ 

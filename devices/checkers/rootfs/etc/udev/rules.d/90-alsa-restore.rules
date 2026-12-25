@@ -1,0 +1,6 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-FileCopyrightText: 2026 Andrea Mattera
+# In place of the rule of alsa-utils with the same name, which reads and writes every control of the sound card as soon
+# as it appears. Reading all the controls of this card one after the other has stopped the kernel (TarsOS,
+# docs/HARDWARE.md): here they are set one by one, by name. Its services alsa-restore and alsa-state, which do the same
+# at every start and at every shutdown, are masked in /etc/systemd/system.

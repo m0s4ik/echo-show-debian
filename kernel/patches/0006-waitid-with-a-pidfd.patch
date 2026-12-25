@@ -1,0 +1,65 @@
+From: Andrea Mattera <26578395+m0s4ik@users.noreply.github.com>
+Subject: exit: waitid() with a pidfd
+
+This tree has pidfd_open(), brought back from Linux 5.3, but not the way to
+wait for a process through what it gives, which came one version later. GLib
+(2.84) takes the first as proof of the second: NetworkManager then does not
+know how the programs it starts have ended (nft and dnsmasq, for a shared
+connection), says "exited with unknown status" and leaves them as zombies.
+
+The same as Linux 3695eae5fee0 ("pidfd: add P_PIDFD to waitid()", Christian
+Brauner), as far as this tree needs it.
+
+SPDX-License-Identifier: GPL-2.0-only
+---
+--- a/include/uapi/linux/wait.h
++++ b/include/uapi/linux/wait.h
+@@ -16,6 +16,7 @@
+ #define P_ALL		0
+ #define P_PID		1
+ #define P_PGID		2
++#define P_PIDFD		3
+ 
+ 
+ #endif /* _UAPI_LINUX_WAIT_H */
+--- a/kernel/exit.c
++++ b/kernel/exit.c
+@@ -1564,6 +1564,17 @@ static long do_wait(struct wait_opts *wo)
+ 	return retval;
+ }
+ 
++static struct pid *pidfd_get_pid(unsigned int fd)
++{
++	struct fd f = fdget(fd);
++	struct pid *pid = ERR_PTR(-EBADF);
++
++	if (f.file && f.file->f_op == &pidfd_fops)
++		pid = get_pid(f.file->private_data);
++	fdput(f);
++	return pid;
++}
++
+ SYSCALL_DEFINE5(waitid, int, which, pid_t, upid, struct siginfo __user *,
+ 		infop, int, options, struct rusage __user *, ru)
+ {
+@@ -1592,11 +1603,19 @@ SYSCALL_DEFINE5(waitid, int, which, pid_t, upid, struct siginfo __user *,
+ 		if (upid <= 0)
+ 			return -EINVAL;
+ 		break;
++	case P_PIDFD:
++		type = PIDTYPE_PID;
++		if (upid < 0)
++			return -EINVAL;
++		pid = pidfd_get_pid(upid);
++		if (IS_ERR(pid))
++			return PTR_ERR(pid);
++		break;
+ 	default:
+ 		return -EINVAL;
+ 	}
+ 
+-	if (type < PIDTYPE_MAX)
++	if (type < PIDTYPE_MAX && !pid)
+ 		pid = find_get_pid(upid);
+ 
+ 	wo.wo_type	= type;

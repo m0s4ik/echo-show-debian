@@ -1,0 +1,16 @@
+# downloads, compiled kernel, images
+build/
+# settings of your own device, with its Wi-Fi password
+image/config.env
+# what tools/install.py copies from a device: its `boot`, and all of its /data
+echo-show-backup/
+# never in the repository: images, and files of the manufacturer
+*.img
+*.img.gz
+*.ko
+*.dtb
+*.bin
+*.zip
+__pycache__/
+# your own strings for .github/scripts/check-private.sh (host names, networks, serial numbers), one per line
+.private-patterns

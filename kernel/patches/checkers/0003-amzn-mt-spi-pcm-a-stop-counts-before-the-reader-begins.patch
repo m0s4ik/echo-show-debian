@@ -1,0 +1,124 @@
+From: Andrea Mattera <26578395+m0s4ik@users.noreply.github.com>
+Subject: ASoC: amzn-mt-spi-pcm: a stop counts also before the reader begins
+
+To start the microphones a work is queued, that reads them from the FPGA for as
+long as run_thread is true, and that makes it true itself when it begins. If the
+stop comes first it is lost: the work goes on for ever, and closing the device
+waits for it for ever, without a way to kill the program. Nobody else can open
+the microphones then, up to the next restart.
+
+A start that is taken back at once is enough, and ALSA does that when another
+part of the card refuses it. So the start sets run_thread, and not the work.
+Each start has a number, and a work ends when its own is over: after a quick
+stop and start the old one still ends, and the new one begins at the top of the
+buffer, as before.
+
+Only the work went back to the top of the buffer, a moment after the start. In
+between ALSA found the place where the last one had stopped, took all that was
+before it as new, and a program that went on after an overrun was given up to
+160 ms of old sound. Now prepare goes back, once the last work has ended.
+
+SPDX-License-Identifier: GPL-2.0-only
+---
+--- a/sound/soc/mediatek/mt_soc_audio_8163_amzn/amzn-spi-pcm/amzn-mt-spi-pcm.c
++++ b/sound/soc/mediatek/mt_soc_audio_8163_amzn/amzn-spi-pcm/amzn-mt-spi-pcm.c
+@@ -85,7 +85,7 @@ struct amzn_spi_priv {
+ 	spinlock_t write_spinlock;
+ 	size_t cur_write_offset;
+ 	size_t elapsed;
+-	bool run_thread;
++	unsigned int run_thread;	/* the start's number, 0: stop */
+ 	bool keep_copying;
+ 	uint32_t min_spi_wait_usec;
+ 	uint32_t max_spi_wait_usec;
+@@ -104,6 +104,7 @@ char old_fpga_bdid[exception_num][BOARDID_LEN+1]={
+ #endif
+ 
+ static void spi_data_read(struct work_struct *work);
++static void set_run_thread(bool run);
+ 
+ /* Disable timestamp transfer by default */
+ static int transfer_timestamps_enab = SPI_HEADER_DISABLE;
+@@ -353,6 +354,8 @@ static int amzn_mt_spi_pcm_hw_free(struct snd_pcm_substream *ss)
+ 		__func__, ss->runtime->buffer_size, ss->runtime->dma_bytes,
+ 		(void *)ss->runtime->dma_addr);
+ 
++	/* of linked streams, the one that could not start is not stopped */
++	set_run_thread(false);
+ 	flush_workqueue(spi_data.spi_wq);
+ 
+ 	if (spi_data.dma_vaddr) {
+@@ -368,6 +371,10 @@ static int amzn_mt_spi_pcm_hw_free(struct snd_pcm_substream *ss)
+ static int amzn_mt_spi_pcm_prepare(struct snd_pcm_substream *substream)
+ {
+ 	pr_info("%s\n", __func__);
++	/* or what was read before the stop would be given once more */
++	set_run_thread(false);
++	flush_workqueue(spi_data.spi_wq);
++	spi_data.cur_write_offset = 0;
+ 	return 0;
+ }
+ 
+@@ -449,16 +456,17 @@ static unsigned long ktime_diff(ktime_t *lhs, ktime_t *rhs)
+ 
+ static void set_run_thread(bool run)
+ {
++	static unsigned int starts;
+ 	unsigned long flags;
+ 
+ 	spin_lock_irqsave(&(spi_data.thread_spinlock), flags);
+-	spi_data.run_thread = run;
++	spi_data.run_thread = run ? ++starts : 0;
+ 	spin_unlock_irqrestore(&(spi_data.thread_spinlock), flags);
+ }
+ 
+-static bool get_run_thread(void)
++static unsigned int get_run_thread(void)
+ {
+-	bool value;
++	unsigned int value;
+ 	unsigned long flags;
+ 
+ 	spin_lock_irqsave(&(spi_data.thread_spinlock), flags);
+@@ -486,6 +494,8 @@ static void spi_data_read(struct work_struct *work)
+ 	struct sched_param param = { .sched_priority = MAX_RT_PRIO - 2 };
+ 	int ret = 0, iter_count = 0, rx_failures = 0;
+ 	uint32_t prev_fpga_ts = 0;
++	/* 0 when the stop has come first: then there is nothing to read */
++	unsigned int run = get_run_thread();
+ 
+ 	pr_info("%s\n", __func__);
+ 	tx_df = kzalloc(sizeof(struct dough_frame), GFP_KERNEL | GFP_DMA);
+@@ -504,14 +514,13 @@ static void spi_data_read(struct work_struct *work)
+ 	elapsed_threshold = SPI_BYTES_PER_PERIOD;
+ 	spi_priv_data->fpga_overruns = 0;
+ 	spi_priv_data->kernel_overruns = 0;
+-	set_run_thread(true);
+ 	sched_setscheduler(current, SCHED_FIFO, &param);
+ 
+ 	cur_ktime = ktime_get_raw();
+ 	/* Initialize with the same value */
+ 	prev_ktime = cur_ktime;
+ 
+-	while (get_run_thread()) {
++	while (run && get_run_thread() == run) {
+ #ifdef SPI_USES_LOCAL_DMA
+ 		ret = spi_txrx(spi, (void *)tx_df, spi_data.dma_vaddr,
+ 			sizeof(struct dough_frame), 1, spi_data.dma_paddr);
+@@ -581,7 +590,7 @@ static void spi_data_read(struct work_struct *work)
+ 				++spi_priv_data->fpga_overruns);
+ 		}
+ 
+-		if (!get_run_thread()) {
++		if (get_run_thread() != run) {
+ 			pr_err("%s: Exiting Thread\n", __func__);
+ 			break;
+ 		}
+@@ -711,6 +720,7 @@ static int amzn_mt_spi_pcm_trigger(struct snd_pcm_substream *substream, int cmd)
+ 
+ 	switch (cmd) {
+ 	case SNDRV_PCM_TRIGGER_START:
++		set_run_thread(true);
+ #ifdef CONFIG_MTK_SPI_AFFINITY
+ 		queue_work_on(1, spi_data.spi_wq, &(spi_data.spi_work));
+ #else

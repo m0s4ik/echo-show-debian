@@ -1,0 +1,16 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-FileCopyrightText: 2026 Andrea Mattera
+# The image has no host name: the first boot names the device echoshow-xxxxxx, before the network starts.
+[Unit]
+Description=Host name of this device (first boot)
+ConditionFileNotEmpty=!/etc/hostname
+Before=network-pre.target NetworkManager.service avahi-daemon.service systemd-hostnamed.service echoshow-usb.service
+Wants=network-pre.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/echoshow-hostname
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,16 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-FileCopyrightText: 2026 Andrea Mattera
+# Read by echoshow-audio.service: after a change, "systemctl restart echoshow-audio".
+
+# "off" leaves the speaker disconnected: nothing is ever heard, whatever plays. For tests, or for a room where the device
+# must stay quiet.
+SPEAKER=on
+
+# Decibels, a whole number from 0 to 40. More of it raises the noise as much as the voice; 20 is the manufacturer's value.
+MICROPHONE_GAIN=20
+
+# What a short press of the mute button does while the microphones are on. "power" cuts the power of microphones and
+# camera: the red light comes on, and nothing can listen. "program" leaves it to the program that listens, when it
+# follows the switch (docs/hardware.md, "Buttons"), as Home Companion does: it stops listening, shows it on the screen,
+# and is back at once. Holding the button for half a second cuts the power in any case.
+MUTE_BUTTON=power

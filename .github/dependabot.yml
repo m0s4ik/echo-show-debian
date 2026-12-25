@@ -1,0 +1,13 @@
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+  - package-ecosystem: docker
+    directories: [/kernel, /image]
+    schedule:
+      interval: monthly
+    ignore:         # the vendor's tree builds only with the compiler of Debian 10
+      - dependency-name: debian
+        update-types: ["version-update:semver-major"]

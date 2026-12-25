@@ -1,0 +1,38 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-FileCopyrightText: 2026 Andrea Mattera
+# Once a month: has something we build from moved? It opens an issue, or updates the one that is open, and changes
+# nothing: a version in upstream.lock is moved by a person, for a reason. After 60 days without a change in the repository
+# GitHub switches it off; it is switched on again from its page in Actions.
+name: Upstream
+
+on:
+  schedule:
+    - cron: "17 6 1 * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - name: Compare with upstream.lock
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          status=0
+          python3 tools/upstream.py check > moved.txt || status=$?
+          cat moved.txt
+          [ "$status" != 0 ] || exit 0
+          [ "$status" = 3 ] || exit "$status"      # 3: something moved; anything else is an error
+          { echo "What we build from has moved. Nothing to do unless there is a reason: a security fix, a defect, a new board."; echo; cat moved.txt; } > body.md
+          number=$(gh issue list --search 'in:title "Upstream has moved"' --state open --json number --jq '.[0].number // empty')
+          if [ -z "$number" ]; then
+            gh issue create --title "Upstream has moved" --body-file body.md
+          elif [ "$(gh issue view "$number" --json body --jq .body | tr -d '\r')" != "$(cat body.md)" ]; then
+            gh issue edit "$number" --body-file body.md
+            gh issue comment "$number" --body-file body.md      # a text that changes tells nobody, a comment does
+          fi

@@ -1,0 +1,85 @@
+#!/usr/bin/python3 -I
+# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-FileCopyrightText: 2026 Andrea Mattera
+"""An access point next to the Wi-Fi network the device is on, with one chip (MT7668).
+
+  echoshow-wifi-ap on wlan0 ap0 [MAC]   makes the interface ap0; wlan0 stays on its network
+  echoshow-wifi-ap off ap0              removes it
+
+`iw dev wlan0 interface add` is refused: the driver makes that interface only with a private command, "set_p2p_mode" (the
+name ap0 is its choice). thinksmart-setup calls this for the setup network. NetworkManager leaves ap0 alone until told
+(devices/checkers/rootfs/etc/NetworkManager/conf.d/echoshow-interfaces.conf): it is told here, without the time to put a
+saved network on it.
+"""
+import fcntl
+import os
+import socket
+import struct
+import subprocess
+import sys
+import time
+
+FIRST_PRIVATE_IOCTL = 0x8BE0            # SIOCIWFIRSTPRIV: "set an integer", with the number of the command in front
+SET_P2P_MODE = 28                       # two integers: on or off; Wi-Fi Direct 0, access point 1
+CLIENT, AP = "wlan0", "ap0"
+
+
+def there(interface):
+    return os.path.exists(f"/sys/class/net/{interface}")
+
+
+def address(interface):
+    with open(f"/sys/class/net/{interface}/address", encoding="ascii") as f:
+        return f.read().strip().lower()
+
+
+def wait(what, seconds, message):
+    end = time.monotonic() + seconds
+    while not what():
+        if time.monotonic() > end:
+            sys.exit(f"echoshow-wifi-ap: {message}")
+        time.sleep(0.1)
+
+
+def set_mode(on, mode):
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+        try:
+            fcntl.ioctl(s, FIRST_PRIVATE_IOCTL, struct.pack("16s4I8x", CLIENT.encode(), SET_P2P_MODE, on, mode, 0))
+        except OSError as error:
+            sys.exit(f"echoshow-wifi-ap: the Wi-Fi driver refuses: {error.strerror}")
+
+
+def nmcli(*args):
+    try:
+        return subprocess.run(["nmcli", *args], capture_output=True, text=True, timeout=10)
+    except subprocess.TimeoutExpired:
+        sys.exit("echoshow-wifi-ap: NetworkManager does not answer")
+
+
+def on():
+    if not there(AP):
+        set_mode(1, 1)
+        wait(lambda: there(AP), 5, f"no {AP} from the Wi-Fi driver")
+    # the driver gives it the factory address with one bit changed
+    if address(AP) == address(CLIENT):
+        set_mode(0, 0)
+        sys.exit(f"echoshow-wifi-ap: {CLIENT} uses the address of the access point")
+    wait(lambda: AP in nmcli("-g", "DEVICE", "device").stdout.split(), 15, f"NetworkManager does not see {AP}")
+    done = nmcli("device", "set", AP, "autoconnect", "no", "managed", "yes")
+    if done.returncode:
+        sys.exit(f"echoshow-wifi-ap: {done.stderr.strip()}")
+
+
+def off():
+    if there(AP):
+        set_mode(0, 0)
+        wait(lambda: not there(AP), 5, f"{AP} is still there")
+
+
+if __name__ == "__main__":
+    if sys.argv[1:3] == ["on", CLIENT] and sys.argv[3:4] == [AP] and len(sys.argv) <= 5:
+        on()
+    elif sys.argv[1:] == ["off", AP]:
+        off()
+    else:
+        sys.exit(__doc__.strip())

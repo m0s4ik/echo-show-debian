@@ -1,0 +1,21 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-FileCopyrightText: 2026 Andrea Mattera
+# A minute after the start (echoshow-wifi-card.timer): is the Wi-Fi card there? Now and then the chip does not answer at
+# the start and there is no wlan0, 5 times in some 260 for TECHO5, and only a restart brings it back. Until then nobody
+# reaches the device, and the setup from a phone cannot open. So it restarts by itself, twice in a row at most.
+count=${STATE_DIRECTORY:-/var/lib/echoshow-wifi-card}/restarts
+if [ -e /sys/class/net/wlan0 ]; then rm -f "$count"; exit 0; fi
+n=0
+[ ! -e "$count" ] || n=$(cat "$count")
+case $n in
+    0 | 1) n=$((n + 1)) ;;
+    *) echo "still no wlan0 after two restarts: left as it is" >&2; exit 1 ;;
+esac
+# Not without the count on the disk: when that is full or read-only the device would go on restarting for ever.
+if ! { echo $n > "$count" && sync && [ "$(cat "$count")" = $n ]; }; then
+    echo "no wlan0, and no way to count the restarts" >&2
+    exit 1
+fi
+echo "no wlan0: restart $n of 2"
+systemctl reboot

@@ -1,0 +1,6 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-FileCopyrightText: 2026 Andrea Mattera
+# What this board adds to 00-echoshow.preset; its name comes first, as that one ends with "disable *".
+enable echoshow-audio.service
+enable echoshow-firmware.service
+enable echoshow-wifi-card.timer

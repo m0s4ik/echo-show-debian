@@ -1,0 +1,32 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-FileCopyrightText: 2026 Andrea Mattera
+# A program that plays or records says After=echoshow-audio.service: ready means the speaker and the microphones are
+# connected.
+[Unit]
+Description=Speaker and microphones: connected at start, and their mute button
+ConditionPathExists=/dev/snd/controlC0
+
+[Service]
+Type=notify
+ExecStart=/usr/local/sbin/echoshow-audio
+StateDirectory=echoshow-audio
+# the switch that programs follow stays the same one when this service is restarted
+FileDescriptorStoreMax=1
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX
+CapabilityBoundingSet=
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=multi-user.target

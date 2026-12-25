@@ -1,0 +1,18 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-FileCopyrightText: 2026 Andrea Mattera
+# Before udev, which loads the driver as soon as it runs: without its files the chip does not start until the next boot.
+[Unit]
+Description=Firmware of the Wi-Fi chip, from the device's own copy (first boot)
+ConditionPathExists=!/usr/lib/firmware/WIFI_RAM_CODE_MT7668.bin
+DefaultDependencies=no
+After=systemd-remount-fs.service
+Before=systemd-udevd.service systemd-udev-trigger.service sysinit.target
+RequiresMountsFor=/usr/lib/firmware /run
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/echoshow-firmware
+
+[Install]
+WantedBy=sysinit.target

@@ -1,0 +1,223 @@
+#!/usr/bin/python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-FileCopyrightText: 2026 Andrea Mattera
+"""Joins the speaker and the two microphones to the processor: their chips start connected to nothing, and muted. Which
+controls it takes was found out by TECHO5 (docs/hardware.md, "Sound"). Then it follows the mute button.
+
+Held for half a second, the button is the kernel's: it cuts the power of microphones and camera and lights the red
+light. Any press after that gives the power back. Of a short press the kernel only tells: MUTE_BUTTON says what it does.
+However they were muted, programs can follow it as a switch.
+"""
+import array
+import fcntl
+import os
+import pathlib
+import select
+import shlex
+import socket
+import struct
+import subprocess
+import sys
+import time
+
+INPUT, DEV, SETTINGS, KEPT = (pathlib.Path(os.environ.get(name) or path) for name, path in (       # others in the tests
+    ("INPUT", "/sys/class/input"), ("DEV", "/dev/input"), ("SETTINGS", "/etc/default/echoshow-audio"),
+    ("STATE_DIRECTORY", "/var/lib/echoshow-audio")))
+MUTED = KEPT / "muted"                                          # there is one while they are: see remember()
+THIS_START = pathlib.Path("/proc/sys/kernel/random/boot_id").read_text()
+EVENT = struct.Struct("llHHi")                                  # struct input_event: seconds, µs, type, code, value
+EV_SYN, EV_KEY, EV_SW, KEY_VOLUMEUP, SW_MICROPHONE_INSERT = 0, 1, 5, 115, 4
+UI_DEV_CREATE, UI_SET_EVBIT, UI_SET_KEYBIT, UI_SET_SWBIT = 0x5501, 0x40045564, 0x40045565, 0x4004556d
+UI_GET_SYSNAME = 0x8010552c                                     # in 16 bytes
+
+
+def say(text, file=sys.stdout):
+    print(text, file=file, flush=True)
+
+
+def settings():
+    values = {"SPEAKER": "on", "MICROPHONE_GAIN": "20", "MUTE_BUTTON": "power"}
+    if SETTINGS.exists():
+        values |= dict(word.split("=", 1) for word in shlex.split(SETTINGS.read_text(), comments=True) if "=" in word)
+    for name, good, usual in (("MICROPHONE_GAIN", values["MICROPHONE_GAIN"].isdecimal(), "20"),
+                              ("MUTE_BUTTON", values["MUTE_BUTTON"] in ("power", "program"), "power")):
+        if not good:
+            say(f"{name}={values[name]} means nothing here: {usual}", sys.stderr)
+            values[name] = usual
+    return values
+
+
+def put(name, value):
+    """One control at a time: reading them all in a row can stop the kernel."""
+    error = subprocess.run(["amixer", "-q", "-c", "0", "cset", f"name='{name}'", str(value)], check=False).returncode
+    if error:
+        say(f"not set: {name} = {value}", sys.stderr)
+    return not error
+
+
+def speaker(on):
+    """Every step from the processor to the line out. Two things are not here: the amplifier, and "OUT Playback Switch".
+    The kernel looks after both, only while something plays; "Ext_Speaker_Amp_Switch" would leave the amplifier on,
+    humming."""
+    for name in ("DAC MIXL INF1", "DAC MIXR INF1", "Stereo DAC MIXL DAC L1", "Stereo DAC MIXL DAC R1",
+                 "Stereo DAC MIXR DAC L1", "Stereo DAC MIXR DAC R1", "OUT MIXL DAC L1", "OUT MIXR DAC R1",
+                 "OUT Channel"):
+        put(f"{name} Switch", 1)
+    for name in ("LOUT MIX OUTVOL L", "LOUT MIX OUTVOL R"):         # without this last step the amplifier never starts
+        put(f"{name} Switch", int(on))
+
+
+def microphones(gain):
+    """Whether their chip has taken everything: without power it takes nothing."""
+    return all([put(f"ADC_A {name}", value) for name, value in (
+        ("DIF1_L Input Gain", 0), ("DIF1_R Input Gain", 0), ("Left Ip Select ADC_A DIF1_L switch", 1),
+        ("Right Ip Select ADC_A DIF1_R switch", 1), ("Left Mute", 0), ("Right Mute", 0),
+        ("MICPGA Volume Ctrl", gain * 2))])                                                     # in half decibels
+
+
+def notify(message, *files):
+    """Tells systemd something, and gives it open files to keep (sd_notify)."""
+    if address := os.environ.get("NOTIFY_SOCKET"):
+        with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as to:
+            to.connect(address.replace("@", "\0", 1) if address[0] == "@" else address)
+            to.sendmsg([message], [(socket.SOL_SOCKET, socket.SCM_RIGHTS, array.array("i", files))] if files else [])
+
+
+def remember(how):
+    """How they were muted, or None, for the next start. It goes to the disk at once: the plug can be pulled now."""
+    try:
+        if how is None:
+            MUTED.unlink(missing_ok=True)
+        else:
+            MUTED.write_text(how)
+        folder = os.open(KEPT, os.O_RDONLY)
+        os.fsync(folder)
+        os.close(folder)
+    except OSError as e:
+        say(f"the next start will not know: {e}", sys.stderr)
+
+
+class Switch:
+    """The mute as Linux has it where it is a slider: an input with SW_MICROPHONE_INSERT, 1 when the microphones are on.
+    Home Companion looks for it only among the inputs that have a volume key too: this one says so, and never sends it.
+
+    systemd keeps it when this service is restarted, for the programs that have it open: they would go on with one that
+    is gone, and not know that the microphones are off.
+    """
+
+    def __init__(self, on):
+        if os.environ.get("LISTEN_PID") == str(os.getpid()):
+            self.file = 3                                       # the first of the files that systemd has kept
+            return self.set(on)
+        self.file = os.open("/dev/uinput", os.O_WRONLY)
+        for request, bit in ((UI_SET_EVBIT, EV_SW), (UI_SET_SWBIT, SW_MICROPHONE_INSERT),
+                             (UI_SET_EVBIT, EV_KEY), (UI_SET_KEYBIT, KEY_VOLUMEUP)):
+            fcntl.ioctl(self.file, request, bit)
+        name = b"Echo Show microphones".ljust(80, b"\0") + struct.pack("H", 6)                  # BUS_VIRTUAL
+        os.write(self.file, name.ljust(1116, b"\0"))                                            # struct uinput_user_dev
+        fcntl.ioctl(self.file, UI_DEV_CREATE)
+        self.set(on)
+        notify(b"FDSTORE=1\nFDNAME=switch", self.file)
+        sysname = fcntl.ioctl(self.file, UI_GET_SYSNAME, bytes(16)).rstrip(b"\0").decode()
+        node = next(pathlib.Path("/sys/class/input", sysname).glob("event*")).name
+        for _ in range(100):                    # who starts after us must find it, with the group that udev gives it
+            if os.stat(f"/dev/input/{node}").st_gid:
+                break
+            time.sleep(0.05)
+
+    def set(self, on):
+        os.write(self.file, EVENT.pack(0, 0, EV_SW, SW_MICROPHONE_INSERT, int(on)) + EVENT.pack(0, 0, EV_SYN, 0, 0))
+
+
+class Button:
+    def __init__(self, device):
+        self.device = device / "device"
+        self.events = open(DEV / next(device.glob("event*")).name, "rb", buffering=0)
+
+    def state(self):
+        """0: the power is there. 1: it is cut. 2: it is about to be, and that takes the kernel a second or more."""
+        return (self.device / "state").read_text().strip()
+
+    def cuts(self):
+        return self.state() != "0"
+
+    def cut_the_power(self):
+        """There is no way back but a finger on the button: only for somebody who has pressed it."""
+        (self.device / "enable").write_text("1")
+
+    def touched(self, wait):
+        return bool(select.select([self.events], [], [], wait)[0])
+
+    def presses(self):
+        """True each time it is let go: by then the kernel has decided what to do. False when it has done it, a second
+        and a half later at least; also once at the beginning."""
+        wait = 1.5
+        while True:
+            if not self.touched(wait):
+                if self.state() != "2":
+                    wait = None
+                    yield False
+            elif not (event := self.events.read(EVENT.size)):
+                return
+            else:
+                *_, kind, _, down = EVENT.unpack(event)
+                if kind == EV_KEY:
+                    wait = None if down else 1.5
+                    if not down:
+                        yield True
+
+
+def main():
+    chosen = settings()
+    gain, program = int(chosen["MICROPHONE_GAIN"]), chosen["MUTE_BUTTON"] == "program"
+    device = next((name.parent for name in INPUT.glob("input*/name") if name.read_text().strip() == "gating"), None)
+    button = Button(device) if device else None
+    cut = bool(button) and button.cuts()                        # before the rest: from here on no press is missed
+    speaker(chosen["SPEAKER"] != "off")
+    to_set_up = cut or not microphones(gain)
+    if not button:
+        notify(b"READY=1")
+        return say("no mute button to follow", sys.stderr)
+
+    def tell(muted):
+        if switch:
+            switch.set(not muted)
+        remember((THIS_START if cut else "told") if muted else None)
+
+    # Muted stays muted, also without electricity in between. But if the power was cut in this same start of the device,
+    # and is there now, a finger has given it back while nobody was here to follow the button.
+    muted = cut or MUTED.exists() and MUTED.read_text() != THIS_START
+    try:
+        switch = Switch(not muted)
+    except OSError as e:
+        say(f"no switch for the programs to follow, so the button cuts the power: {e}", sys.stderr)
+        switch, program = None, False
+    if muted and not cut and not program:
+        button.cut_the_power()
+        cut = True
+    tell(muted)
+    notify(b"READY=1")
+    if muted:
+        say("the microphones are off (mute button)" if cut else "muted: the program that listens has been told")
+    for let_go in button.presses():
+        if let_go:
+            was_cut, cut = cut, button.cuts()
+            if not cut and not was_cut and not program:
+                button.cut_the_power()
+                cut = True
+            muted = cut or program and not was_cut and not muted
+            tell(muted)
+            say("the microphones are on again" if not muted else "the microphones are off: no power" if cut else
+                "muted: the program that listens has been told")
+            continue
+        if cut and not button.cuts() and not button.touched(0.1):       # by a finger: the kernel tells it 50 ms later
+            cut, muted = False, program
+            tell(muted)
+            say("the power is still there: the button could not cut it", sys.stderr)
+        if to_set_up and not cut:                               # not before: the kernel does its part (kernel/patches)
+            to_set_up = not microphones(gain)
+    say("the mute button is gone", sys.stderr)
+    return 1
+
+
+sys.exit(main())

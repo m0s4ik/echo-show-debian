@@ -1,0 +1,28 @@
+From: Andrea Mattera <26578395+m0s4ik@users.noreply.github.com>
+Subject: mediatek: uart: send later what does not fit now
+
+start_tx() sends only if the transmitter is empty at that very moment, and
+otherwise does nothing. The messages of the kernel go out of the same port:
+when one has just been written, what a program writes stays in the buffer
+with the transmit interrupt off, and nobody sends it until something else is
+written. Whoever closes the port waits for it, 30 seconds.
+
+systemd opens and closes the console for every line about what it starts and
+stops. While it waits it does not feed the watchdog, which has 31 seconds:
+half of the starts and of the restarts ended that way.
+
+Switch the interrupt on: it comes as soon as the transmitter is empty.
+
+SPDX-License-Identifier: GPL-2.0-only
+---
+--- a/drivers/misc/mediatek/uart/uart.c
++++ b/drivers/misc/mediatek/uart/uart.c
+@@ -1821,6 +1821,8 @@ static void mtk_uart_start_tx(struct uart_port *port)
+ #endif
+ 		if (uart->write_allow(uart))
+ 			mtk_uart_tx_chars(uart);
++		else
++			mtk_uart_enable_intrs(uart, UART_IER_ETBEI);
+ 	}
+ }
+ 

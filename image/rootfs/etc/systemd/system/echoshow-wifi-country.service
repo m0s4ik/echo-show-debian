@@ -1,0 +1,17 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-FileCopyrightText: 2026 Andrea Mattera
+# Which channels may be used, for the country in /etc/default/wifi-country (WIFI_COUNTRY=IT). cfg80211 is part of this
+# kernel, not a module: a line in /etc/modprobe.d would not reach it.
+[Unit]
+Description=Country of the Wi-Fi channels
+ConditionPathExists=/etc/default/wifi-country
+Before=NetworkManager.service wpa_supplicant.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+EnvironmentFile=/etc/default/wifi-country
+ExecStart=/usr/sbin/iw reg set ${WIFI_COUNTRY}
+
+[Install]
+WantedBy=multi-user.target

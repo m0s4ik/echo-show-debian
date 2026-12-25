@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-FileCopyrightText: 2026 Andrea Mattera
+[Unit]
+Description=Is the Wi-Fi card there, a minute after the start?
+
+[Timer]
+OnBootSec=1min
+AccuracySec=1s
+
+[Install]
+WantedBy=timers.target

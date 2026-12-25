@@ -1,0 +1,73 @@
+From: Andrea Mattera <26578395+m0s4ik@users.noreply.github.com>
+Subject: ASoC: rt5616: the amplifier only while the line-out plays
+
+The speaker is behind an amplifier with an enable on a GPIO, low for on. The
+codec driver switches it off when it starts, and leaves the rest to whoever
+plays: an application would have to know the control Ext_Speaker_Amp_Switch,
+which works backwards, and to put it back, or the amplifier hums in a quiet
+room for as long as the device is on.
+
+Let the codec do it, when the path to the line-out gets its power and when it
+loses it: on while the line-out is still mute, and off after it is mute again.
+In that order nothing is heard but the sound: TECHO5 found it out, and does the
+same from its player. Off at a restart too.
+
+SPDX-License-Identifier: GPL-2.0-only
+---
+--- a/sound/soc/codecs/rt5616.c
++++ b/sound/soc/codecs/rt5616.c
+@@ -40,8 +40,21 @@
+ 
+ #if defined(CONFIG_MTK_KERNEL_POWER_OFF_CHARGING)
+ static unsigned int audio_amp_gpio = 0;
++static bool audio_amp_ready;
+ #endif
+ 
++/* The amplifier behind the line-out, where it is on a GPIO: low is on */
++static void rt5616_amp(bool on)
++{
++#if defined(CONFIG_MTK_KERNEL_POWER_OFF_CHARGING)
++	if (!audio_amp_ready)
++		return;
++	gpio_set_value(audio_amp_gpio, !on);
++	if (on)
++		msleep(25);
++#endif
++}
++
+ static const struct regmap_range_cfg rt5616_ranges[] = {
+ 	{
+ 		.name = "PR",
+@@ -327,6 +340,7 @@
+ 	}
+ 
+ 	pr_info("GPIO pin requested ok, audio_amp_gpio = %s\n", gpio_get_value(audio_amp_gpio)? "H":"L");
++	audio_amp_ready = true;
+ 	return 0;
+ err_free_gpio:
+ 	if (gpio_is_valid(audio_amp_gpio))
+@@ -722,6 +736,8 @@
+ 
+ 		snd_soc_update_bits(codec, RT5616_PWR_ANLG1,
+ 				    RT5616_PWR_LM, RT5616_PWR_LM);
++		/* while the line-out is still mute, so that its start is not heard */
++		rt5616_amp(true);
+ 		snd_soc_update_bits(codec, RT5616_LOUT_CTRL1,
+ 				    RT5616_L_MUTE | RT5616_R_MUTE, 0);
+ 		/* gpio1 output high */
+@@ -744,6 +760,7 @@
+ 		snd_soc_update_bits(codec, RT5616_LOUT_CTRL1,
+ 				    RT5616_L_MUTE | RT5616_R_MUTE,
+ 				    RT5616_L_MUTE | RT5616_R_MUTE);
++		rt5616_amp(false);
+ 		break;
+ 
+ 	default:
+@@ -1609,6 +1626,7 @@
+ 
+ 	regmap_write(rt5616->regmap, RT5616_HP_VOL, 0xc8c8);
+ 	regmap_write(rt5616->regmap, RT5616_LOUT_CTRL1, 0xc8c8);
++	rt5616_amp(false);
+ }
+ 
+ static struct i2c_driver rt5616_i2c_driver = {

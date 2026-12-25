@@ -1,0 +1,15 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-FileCopyrightText: 2026 Andrea Mattera
+# First boot: the host name echoshow-xxxxxx, from the factory Wi-Fi address where the board tells it (/proc/idme, on
+# Amazon's kernels), else from the machine-id. Written to /etc/hostname and /etc/hosts; it can be changed afterwards.
+set -eu
+[ ! -s /etc/hostname ] || exit 0
+suffix=$(tr -dc '0-9A-Fa-f' < /proc/idme/mac_addr 2>/dev/null | tr 'A-F' 'a-f' | tail -c 6) || suffix=
+[ ${#suffix} = 6 ] && [ "$suffix" != 000000 ] || suffix=$(sha256sum < /etc/machine-id | cut -c1-6)
+name=echoshow-$suffix
+sed -i '/^127\.0\.1\.1[[:space:]]/d' /etc/hosts
+printf '127.0.1.1\t%s\n' "$name" >> /etc/hosts
+echo "$name" > /etc/hostname.new && sync /etc/hosts /etc/hostname.new && mv /etc/hostname.new /etc/hostname
+hostname "$name"
+echo "host name $name"

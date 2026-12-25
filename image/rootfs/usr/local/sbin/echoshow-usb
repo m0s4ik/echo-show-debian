@@ -1,0 +1,30 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-FileCopyrightText: 2026 Andrea Mattera
+# The USB port as a device of the computer it is plugged into: a serial port (/dev/ttyGS0 here, a login on it) and a
+# network card (usb0 here). The way in when there is no Wi-Fi.
+set -eu
+udc=$(find /sys/class/udc -mindepth 1 -printf '%f\n' | head -n1)
+[ -n "$udc" ] || { echo "no USB device port on this board"; exit 0; }
+g=/sys/kernel/config/usb_gadget/echoshow
+[ -z "$(cat $g/UDC 2>/dev/null)" ] || exit 0       # done already
+
+# addresses of the network card that stay the same at every boot and differ between devices: from the machine-id
+id=$(printf 'usb %s' "$(cat /etc/machine-id)" | sha256sum | cut -c1-10 | sed 's/../:&/g')
+
+mkdir -p $g/strings/0x409 $g/configs/c.1/strings/0x409 $g/functions/acm.usb0 $g/functions/ecm.usb0
+echo 0x1d6b > $g/idVendor               # Linux Foundation, Multifunction Composite Gadget
+echo 0x0104 > $g/idProduct
+echo 0x0200 > $g/bcdUSB
+# class, subclass and protocol of a device whose functions have more than one interface each
+echo 0xef > $g/bDeviceClass
+echo 0x02 > $g/bDeviceSubClass
+echo 0x01 > $g/bDeviceProtocol
+echo "echo-show-debian" > $g/strings/0x409/manufacturer
+hostname > $g/strings/0x409/product
+echo "serial console and network" > $g/configs/c.1/strings/0x409/configuration
+echo "02$id" > $g/functions/ecm.usb0/dev_addr
+echo "06$id" > $g/functions/ecm.usb0/host_addr
+ln -s $g/functions/acm.usb0 $g/functions/ecm.usb0 $g/configs/c.1/
+echo "$udc" > $g/UDC
+echo "USB port $udc: serial console and network"

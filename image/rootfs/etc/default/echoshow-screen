@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-FileCopyrightText: 2026 Andrea Mattera
+# Settings of the screen without an application (echoshow-screen.service, docs/screen.md). After a change:
+#   systemctl restart echoshow-screen
+
+# the backlight, 0 to 255
+BRIGHTNESS=110
+# after so many minutes without a touch, or a change of what is shown, the status goes dark; a touch lights it again.
+# 0 = never
+OFF_AFTER_MINUTES=5
+# and the setup goes down to this instead: somebody has to read its code, but it opens by itself also at night, when the
+# router is off
+DIM_BRIGHTNESS=10

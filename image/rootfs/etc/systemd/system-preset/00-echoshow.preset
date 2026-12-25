@@ -1,0 +1,22 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-FileCopyrightText: 2026 Andrea Mattera
+# The units this image switches on, and nothing else. image/build.sh applies the list; systemd applies it again at the
+# first boot, when it finds no machine-id, and Debian's own list would then add the units left out on purpose
+# (systemd-networkd next to NetworkManager).
+enable NetworkManager.service
+enable avahi-daemon.service
+enable echoshow-hostname.service
+enable echoshow-screen.service
+enable echoshow-usb.service
+enable echoshow-wifi-again.timer
+enable echoshow-wifi-country.service
+enable logrotate.timer
+enable nftables.service
+enable remote-fs.target
+enable ssh.service
+enable sshd-keygen.service
+enable systemd-pstore.service
+enable systemd-timesyncd.service
+enable thinksmart-setup-boot.service
+enable thinksmart-setup-watch.timer
+disable *

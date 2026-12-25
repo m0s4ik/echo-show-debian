@@ -1,0 +1,6 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-FileCopyrightText: 2026 Andrea Mattera
+# The driver of the graphics processor asks for a device that everybody can write to.
+KERNEL=="mali0", GROUP="render", MODE="0660"
+# The brightness of the screen is a light for the kernel, not a "backlight", and only root could write it.
+SUBSYSTEM=="leds", KERNEL=="lcd-backlight", ACTION!="remove", RUN+="/usr/bin/chgrp video /sys$devpath/brightness", RUN+="/usr/bin/chmod g+w /sys$devpath/brightness"

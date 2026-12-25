@@ -1,0 +1,7 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-FileCopyrightText: 2026 Andrea Mattera
+# Inbound firewall rules of applications: every *.nft file here is included in the input chain of /etc/nftables.conf,
+# after the system's own rules. Plain rule lines, for example:
+#   ip saddr $LAN_V4 tcp dport { 8080 } accept comment "my application"
+# Check it with `nft -c -f /etc/nftables.conf`, then `systemctl restart nftables`. If one file has an error, all of them
+# are left out, and only the system's own rules are loaded; `systemctl status nftables` says where the error is.

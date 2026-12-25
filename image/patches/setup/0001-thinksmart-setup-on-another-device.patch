@@ -1,0 +1,63 @@
+From: Andrea Mattera <26578395+m0s4ik@users.noreply.github.com>
+Subject: thinksmart-setup: on another device
+
+The name of the setup network, which is also the page's, and how the
+interface of the access point is made were written for the ThinkSmart View.
+On the Echo Show the driver of the Wi-Fi chip has a private command for the
+second. The unit of the device can now say both; without, nothing changes.
+The setup's own two profiles keep their names whatever the network is
+called, so they are told from the saved ones by those.
+
+SPDX-License-Identifier: GPL-3.0-or-later
+---
+--- a/image/rootfs/usr/local/sbin/thinksmart-setup
++++ b/image/rootfs/usr/local/sbin/thinksmart-setup
+@@ -58,7 +58,10 @@ AP_READY_S = 25                     # NetworkManager needs up to 12 s to take a
+ AP_ADDR = "10.42.0.1"               # NetworkManager's address for ipv4.method shared, set explicitly
+ AP_PREFIX = 24
+ PORT = 80
+-SSID_PREFIX = "thinksmart-setup-"
++# another device than the ThinkSmart View (its unit sets them): how its setup network and the page are called, and a
++# program that makes and removes ap0 where the driver does not do it through iw:  on IFACE ap0 MAC,  off ap0
++SSID_PREFIX = os.environ.get("THINKSMART_SETUP_SSID_PREFIX", "thinksmart-setup-")
++AP_HELPER = os.environ.get("THINKSMART_SETUP_AP_HELPER", "")
+ RUN_DIR = os.environ.get("THINKSMART_SETUP_RUN", "/run/thinksmart-setup")
+ SHARE = os.environ.get("THINKSMART_SETUP_SHARE", "/usr/local/share/thinksmart-setup")
+ DEFAULTS = "/etc/default/thinksmart-setup"
+@@ -610,7 +613,7 @@ class NmSystem:
+         found = []
+         for line in out.splitlines():
+             f = nmcli_split(line)
+-            if len(f) < 3 or f[1] != "802-11-wireless" or f[2].startswith(SSID_PREFIX):
++            if len(f) < 3 or f[1] != "802-11-wireless" or f[2] in (AP_CON, TRY_CON):
+                 continue
+             rc, out2, _ = self.run("nmcli", "-t", "-f", "802-11-wireless.mode,802-11-wireless.ssid,"
+                                    "802-11-wireless.cloned-mac-address", "connection", "show", f[0])
+@@ -673,7 +676,8 @@ class NmSystem:
+         """The access point on its own interface; iface stays a client. SystemError_ when it does not start."""
+         self.ap_down()
+         mac = ap_mac(self.mac(iface), [p["mac"] for p in self.client_profiles()])
+-        rc, _, err = self.run("iw", "dev", iface, "interface", "add", AP_IF, "type", "__ap", "addr", mac)
++        rc, _, err = self.run(AP_HELPER, "on", iface, AP_IF, mac) if AP_HELPER else \
++            self.run("iw", "dev", iface, "interface", "add", AP_IF, "type", "__ap", "addr", mac)
+         if rc:
+             raise SystemError_(f"no second Wi-Fi interface: {err.strip() or rc}")
+         rc, _, err = self.run("ip", "link", "set", AP_IF, "up")
+@@ -700,7 +704,7 @@ class NmSystem:
+         """The access point, its profile and its interface: gone (also when only part of it is there)."""
+         self._delete(AP_CON)
+         if os.path.exists(f"/sys/class/net/{AP_IF}"):
+-            self.run("iw", "dev", AP_IF, "del")
++            self.run(*([AP_HELPER, "off", AP_IF] if AP_HELPER else ["iw", "dev", AP_IF, "del"]))
+ 
+     def join(self, iface, req, mac=""):
+         """Try the network; keep it (saved by NetworkManager to /etc) only when it connects. -> (ok, reason)."""
+@@ -2519,7 +2523,7 @@ def cmd_run(args):
+     except ValueError:
+         minutes = 15
+     with open(os.path.join(SHARE, "index.html"), "rb") as f:
+-        page = f.read()
++        page = f.read().replace(b"thinksmart-setup", SSID_PREFIX.rstrip("-").encode())
+     system = NmSystem()
+     console = Console(cfg)
+     ctl = Controller(system, write_state, console.show, fallback_s=max(60, minutes * 60), initial_code=initial_code)

@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-FileCopyrightText: 2026 Andrea Mattera
+# Settings of the setup from a phone (thinksmart-setup.service, docs/wifi-setup.md).
+
+# the program draws on a text console: this kernel has none, and echoshow-screen.service shows the setup in its place
+CONSOLE=off
+# with a saved Wi-Fi network and a login: the setup closes after this many minutes without changes
+FALLBACK_MINUTES=15
+# with a saved Wi-Fi network: the setup opens by itself after this many minutes without any network (the router was
+# replaced, the password changed), and closes when the network is back, if nobody has entered the code. 0 = never
+OFFLINE_MINUTES=10
+# applications of /etc/thinksmart-setup/apps.d whose box on the page starts ticked (ids, space separated)
+APPS_TICKED=""

@@ -1,0 +1,73 @@
+From: Andrea Mattera <26578395+m0s4ik@users.noreply.github.com>
+Subject: ASoC: mt8163-amzn: no mmap of the playback ring, sizes in whole blocks
+
+Two more ways for a program to stop the kernel with the playback device of the
+speaker (mt_soc_pcm_dl1_i2s0Dl1):
+
+ - it says its ring can be mapped, but its page callback returns the page of a
+   pointer that is never set. Sound servers map the ring when they can;
+ - it fills and counts the ring in blocks of 64 bytes, and accepts a ring that
+   is not made of whole blocks. The last block is then written past the end,
+   up to outside of the memory allocated for it.
+
+Do not offer the mapping, and take only periods and rings of whole blocks (16
+frames of 16-bit stereo).
+
+The first is what remove-dummy-audio-mmap.patch of postmarketOS (now Nura) does:
+by Connor Eliffe for the Echo Dot (pmaports b046aebbbb57), brought to this
+device by User0 (13649dbb7128). That blocks which are not whole are a danger is
+a warning of TarsOS's docs/HARDWARE.md.
+
+SPDX-License-Identifier: GPL-2.0-only
+---
+--- a/sound/soc/mediatek/mt_soc_audio_8163_amzn/mt_soc_pcm_dl1_i2s0Dl1.c
++++ b/sound/soc/mediatek/mt_soc_audio_8163_amzn/mt_soc_pcm_dl1_i2s0Dl1.c
+@@ -293,8 +293,7 @@ static const struct snd_kcontrol_new mt_pcm_I2S0dl1_controls[] = {
+ 
+ static struct snd_pcm_hardware mtk_I2S0dl1_hardware = {
+ 
+-	.info = (SNDRV_PCM_INFO_MMAP | SNDRV_PCM_INFO_INTERLEAVED |
+-		SNDRV_PCM_INFO_RESUME | SNDRV_PCM_INFO_MMAP_VALID),
++	.info = (SNDRV_PCM_INFO_INTERLEAVED | SNDRV_PCM_INFO_RESUME),
+ 	.formats = SND_SOC_ADV_MT_FMTS,
+ 	.rates = SOC_HIGH_USE_RATE,
+ 	.rate_min = SOC_HIGH_USE_RATE_MIN,
+@@ -647,6 +646,14 @@ static int mtk_pcm_I2S0dl1_open(struct snd_pcm_substream *substream)
+ 	ret = snd_pcm_hw_constraint_list(runtime, 0, SNDRV_PCM_HW_PARAM_RATE,
+ 		&constraints_sample_rates);
+ 
++	/* this driver fills and counts the ring in blocks of 64 bytes */
++	if (ret >= 0)
++		ret = snd_pcm_hw_constraint_step(runtime, 0,
++			SNDRV_PCM_HW_PARAM_PERIOD_BYTES, 64);
++	if (ret >= 0)
++		ret = snd_pcm_hw_constraint_step(runtime, 0,
++			SNDRV_PCM_HW_PARAM_BUFFER_BYTES, 64);
++
+ 	if (ret < 0)
+ 		pr_warn("snd_pcm_hw_constraint_integer failed\n");
+ 
+@@ -1118,15 +1125,6 @@ static int mtk_pcm_I2S0dl1_silence(struct snd_pcm_substream *substream,
+ 	return 0;
+ }
+ 
+-static void *dummy_page[2];
+-
+-static struct page *mtk_I2S0dl1_pcm_page(struct snd_pcm_substream *substream,
+-	unsigned long offset)
+-{
+-	pr_debug("%s\n", __func__);
+-	return virt_to_page(dummy_page[substream->stream]);
+-}
+-
+ static int mtk_I2S0dl1_reboot(struct notifier_block *nb,
+ 	unsigned long action, void *data)
+ {
+@@ -1156,7 +1154,6 @@ static struct snd_pcm_ops mtk_I2S0dl1_ops = {
+ 	.pointer = mtk_pcm_I2S0dl1_pointer,
+ 	.copy = mtk_pcm_I2S0dl1_copy,
+ 	.silence = mtk_pcm_I2S0dl1_silence,
+-	.page = mtk_I2S0dl1_pcm_page,
+ };
+ 
+ static struct snd_soc_platform_driver mtk_I2S0dl1_soc_platform = {

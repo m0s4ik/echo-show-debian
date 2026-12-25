@@ -1,0 +1,37 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-FileCopyrightText: 2026 Andrea Mattera
+# The Wi-Fi chip starts only with files that belong to its manufacturer. No image has them: each device has its own copy,
+# in the partition "system", whatever system is there (Fire OS, LineageOS, TECHO5). They are copied from it once.
+set -eu
+to=/usr/lib/firmware
+first=WIFI_RAM_CODE_MT7668.bin
+# These and no others: gt9xx_fw.bin, which may be next to them, would make the kernel write the touch controller again.
+files="WIFI_RAM_CODE2_SDIO_MT7668.bin mt7668_patch_e2_hdr.bin EEPROM_MT7668.bin TxPwrLimit_MT76x8.dat"
+
+dev=
+for u in /sys/class/block/*/uevent; do
+    if grep -qx PARTNAME=system "$u"; then dev=/dev/$(sed -n 's/^DEVNAME=//p' "$u"); fi
+done
+[ -n "$dev" ] || { echo "no partition named system" >&2; exit 1; }
+
+m=/run/echoshow-firmware
+mkdir -p $m
+mount -t ext4 -o ro,noload "$dev" $m        # noload: not even the journal of the file system is written
+trap 'umount $m; rmdir $m' EXIT
+for d in vendor/firmware system/vendor/firmware slots/a/vendor/firmware slots/b/vendor/firmware; do
+    [ -s "$m/$d/$first" ] || continue
+    mkdir -p $to
+    for f in $files; do cp "$m/$d/$f" $to/; done
+    # "RegP2pIfAtProbe 1" makes a second interface for Wi-Fi Direct, p2p0: the Apple devices nearby flood it with frames, and
+    # that has stopped the kernel (TECHO5, docs/devices.md)
+    sed 's/^\([[:space:]]*RegP2pIfAtProbe[[:space:]][[:space:]]*\)1/\10/' "$m/$d/wifi.cfg" > $to/wifi.cfg
+    cp "$m/$d/$first" $to/$first.new
+    chmod 0644 $to/*
+    sync
+    mv $to/$first.new $to/$first            # last, and in one step: when it is there everything is
+    echo "copied from $dev, $d"
+    exit 0
+done
+echo "no Wi-Fi firmware in $dev" >&2
+exit 1

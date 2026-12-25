@@ -1,0 +1,36 @@
+From: Andrea Mattera <26578395+m0s4ik@users.noreply.github.com>
+Subject: misc: gating: more time for the latch
+
+The driver of the mute button asks the latch to cut the power, and waits for it
+for 1000 rounds of 1.0 to 1.1 ms. The driver of the camera is told at the same
+time. When the camera has power, as from the start of the device on, it gives
+programs a second to close it, and cuts its power then. The latch has been seen
+to take only after that, on an Echo Show 5: between 1.0 and 1.1 seconds after
+the button had been let go.
+
+So a busy device could be late by a few hundredths of a second, and the driver
+would give up: the microphones on, the red light off, after a press that was
+meant to mute. It has not been seen to happen. Now it waits for 3000 rounds; it
+ends as soon as the latch has taken, as before.
+
+SPDX-License-Identifier: GPL-2.0-only
+---
+--- a/drivers/misc/gating.c
++++ b/drivers/misc/gating.c
+@@ -113,11 +113,14 @@ EXPORT_SYMBOL(gating_hw_state);
+ static int __set_gating_state(struct gating_priv *priv, int enable)
+ {
+ 	int i = 0;
+-	const int max_wait = 1000;
++	const int max_wait = 3000;
+ 
+ 	gpiod_set_value_cansleep(priv->enable_gpio, enable);
+ 
+-	/* wait for gating enabled for up to 100ms */
++	/*
++	 * The first time the latch takes only after a second: the driver of the
++	 * camera gives programs that long to close it, and cuts its power then.
++	 */
+ 	while (i < max_wait) {
+ 		if (__gating_state(priv))
+ 			break;

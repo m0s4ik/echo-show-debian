@@ -1,0 +1,129 @@
+#!/bin/busybox sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-FileCopyrightText: 2026 Andrea Mattera
+# The first program of the system. It finds the partition with Debian, checks its file system, mounts it and hands
+# over to systemd. If it cannot, it leaves a root shell on the USB port and says why in the kernel log.
+#
+# /etc/boot.conf, written by image/build.sh, says where Debian is:
+#   ROOT_PARTITION   name of the partition in the partition table (userdata)
+#   ROOT_DIR         folder of that partition with the system; empty: the partition itself
+#   START_LIMIT, RESCUE_LIMIT   the seconds of the next paragraph, when not 120 and 900
+# "rescue" on the kernel command line goes straight to the shell, and no partition is touched.
+#
+# No way of failing ends in a dead device: a start that does not get to systemd in two minutes, and a shell nobody asked
+# to keep for a quarter of an hour, restart into the bootloader's fastboot, where a computer can write another boot image.
+/bin/busybox --install -s /bin
+export PATH=/bin
+
+log() { echo "init: $*" > /dev/kmsg; }
+
+to_fastboot() {
+    log "$*: restarting into fastboot"
+    reboot-to bootloader &
+    sleep 10; killall -9 watchdog       # it hangs: without its feeder the watchdog restarts the device
+}
+
+# The kernel has started the watchdog (kernel/patches/0007), and from here on somebody has to feed it. It restarts the
+# device when the whole system hangs, and that keeps the kernel log in reserved memory, where a power cut would lose it.
+guard() {
+    [ ! -c /dev/watchdog ] || watchdog -T 30 -t 10 /dev/watchdog
+    ( sleep "$START_LIMIT"; to_fastboot "no system after $START_LIMIT s" ) &
+    guard=$!
+}
+unguard() {     # killed like this the feeder leaves the watchdog on, and systemd has 30 s to take it over
+    kill -9 "$guard"; killall -9 sleep watchdog
+}
+
+usb_console() { # a serial port over USB (/dev/ttyGS0), when the board has a USB device port
+    udc=$(ls /sys/class/udc 2>/dev/null | head -n1)
+    [ -n "$udc" ] || return 1
+    mount -t configfs configfs /sys/kernel/config || return 1
+    g=/sys/kernel/config/usb_gadget/rescue
+    mkdir -p $g/strings/0x409 $g/configs/c.1 $g/functions/acm.usb0
+    echo 0x1d6b > $g/idVendor           # Linux Foundation, Multifunction Composite Gadget
+    echo 0x0104 > $g/idProduct
+    echo "echo-show-debian rescue" > $g/strings/0x409/product
+    ln -s $g/functions/acm.usb0 $g/configs/c.1/
+    echo "$udc" > $g/UDC
+}
+
+rescue() {
+    log "RESCUE: $*"
+    kill -9 "$guard"                    # the feeder of the watchdog stays
+    mount -t pstore pstore /sys/fs/pstore 2>/dev/null   # console-ramoops: the kernel log of the start before this
+    tty=/dev/console
+    usb_console && tty=/dev/ttyGS0
+    ( sleep "$RESCUE_LIMIT"; [ -e /run/stay ] || to_fastboot "$RESCUE_LIMIT s in the rescue shell, and no /run/stay" ) &
+    {
+        echo; echo "echo-show-debian rescue shell: $*"
+        echo "In $RESCUE_LIMIT s it restarts into fastboot; 'touch /run/stay' to keep it. 'reboot-to bootloader' to go now."
+    } > /run/motd
+    # It waits for Enter: what is written before a program on the computer has the port in hand is lost, or comes back as if
+    # somebody had typed it.
+    while :; do
+        [ -c $tty ] && setsid -c sh -c "read -r _; cat /run/motd; exec sh -l" < $tty > $tty 2>&1
+        sleep 1
+    done
+}
+
+mkdir -p /proc /sys /dev /run /mnt /root
+mount -t proc -o nosuid,nodev,noexec proc /proc
+mount -t sysfs -o nosuid,nodev,noexec sysfs /sys
+mount -t devtmpfs -o nosuid,mode=0755 devtmpfs /dev
+mount -t tmpfs -o nosuid,nodev,mode=0755 tmpfs /run
+log "$(uname -r), $(cut -d' ' -f1 /proc/uptime) s after the start, device tree $(cat /proc/device-tree/version 2>/dev/null)"
+ROOT_PARTITION=
+ROOT_DIR=
+START_LIMIT=120
+RESCUE_LIMIT=900
+. /etc/boot.conf
+guard
+case " $(cat /proc/cmdline) " in *" rescue "*) rescue "asked for on the command line" ;; esac
+
+dev=
+i=0
+while [ -z "$dev" ]; do
+    for u in /sys/class/block/*/uevent; do
+        grep -qx "PARTNAME=$ROOT_PARTITION" "$u" 2>/dev/null && dev=/dev/$(sed -n 's/^DEVNAME=//p' "$u")
+    done
+    [ -n "$dev" ] || { i=$((i + 1)); [ $i -lt 150 ] || rescue "no partition named $ROOT_PARTITION"; sleep 0.1; }
+done
+
+# "e2fsck -p" does not look at the copies of the superblock and of the group descriptors: when these are damaged, it
+# writes them over the copies too, and the full repair after it finds no file. So first a look, which writes nothing.
+# With no ext4 superblock at all ("Bad magic number") the copies could be of what was there before, and -p stops there.
+e2fsck.static -n -E journal_only "$dev" > /run/fsck.log 2>&1; r=$?
+if grep -q "trying backup blocks" /run/fsck.log && ! grep -q "Bad magic number" /run/fsck.log; then
+    # 0: with the copies it finds the journal, so they are good; the first run can stop when it has put them back.
+    # Otherwise hands off.
+    if [ $r -eq 0 ]; then
+        log "e2fsck: damaged superblock or group descriptors, full repair from their copies"
+        e2fsck.static -fy "$dev" >> /run/fsck.log 2>&1 || e2fsck.static -fy "$dev" >> /run/fsck.log 2>&1; r=$?
+    fi
+else
+    # 0: clean, 1 and 2: repaired. 4 alone: errors that -p does not dare to repair by itself, and nobody is here to
+    # answer. 8 and more: e2fsck could not do its work, which says nothing about the files: hands off.
+    e2fsck.static -p "$dev" > /run/fsck.log 2>&1; r=$?
+    if [ $((r & 4)) -ne 0 ] && [ $((r & ~7)) -eq 0 ]; then
+        log "e2fsck -p: $r, full repair"; e2fsck.static -fy "$dev" >> /run/fsck.log 2>&1; r=$?
+    fi
+fi
+log "$ROOT_PARTITION is $dev, e2fsck: $r"
+[ $r -lt 4 ] || rescue "e2fsck of $dev: $r, see /run/fsck.log"
+mkdir -p /run/initramfs && : > /run/initramfs/fsck-root     # systemd-fsck-root.service: already done
+
+if [ -n "$ROOT_DIR" ]; then
+    mount -t ext4 -o noatime "$dev" /mnt || rescue "cannot mount $dev"
+    mount -o bind "/mnt/$ROOT_DIR" /root || rescue "no folder $ROOT_DIR in $ROOT_PARTITION"
+    umount -l /mnt
+else
+    mount -t ext4 -o noatime "$dev" /root || rescue "cannot mount $dev"
+fi
+[ -x /root/sbin/init ] || rescue "no /sbin/init in $ROOT_PARTITION${ROOT_DIR:+, folder $ROOT_DIR}"
+# One that cannot run, with a library missing or damaged, would stop the kernel at this start and at every other.
+chroot /root /usr/lib/systemd/systemd --version > /run/systemd.log 2>&1 ||
+    rescue "systemd does not run: $(tail -n1 /run/systemd.log)"
+
+unguard
+for m in dev proc sys run; do mount -o move /$m /root/$m; done
+exec switch_root /root /sbin/init

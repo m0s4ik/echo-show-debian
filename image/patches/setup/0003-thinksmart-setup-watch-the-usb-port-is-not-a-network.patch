@@ -1,0 +1,27 @@
+From: Andrea Mattera <26578395+m0s4ik@users.noreply.github.com>
+Subject: thinksmart-setup-watch: the USB port is not a network
+
+A device whose own USB port is a network card for the computer it is plugged
+into (a "gadget"), with NetworkManager in charge of it, counted as online as
+long as the cable was in: the setup never opened by itself, however long the
+saved Wi-Fi network had been away. Nothing changes where NetworkManager
+leaves such a card alone, as it does unless told otherwise.
+
+SPDX-License-Identifier: GPL-3.0-or-later
+---
+--- a/image/rootfs/usr/local/sbin/thinksmart-setup-watch
++++ b/image/rootfs/usr/local/sbin/thinksmart-setup-watch
+@@ -20,8 +20,11 @@ case "$OFFLINE_MINUTES" in ''|*[!0-9]*|0) rm -f "$STAMP"; exit 0 ;; esac
+ if systemctl is-active --quiet thinksmart-setup.service || "$NEEDED" >/dev/null 2>&1; then rm -f "$STAMP"; exit 0; fi
+ # Wi-Fi switched off on purpose is not a lost network
+ [ "$(nmcli -t -f WIFI radio 2>/dev/null)" = enabled ] || { rm -f "$STAMP"; exit 0; }
+-# any connection that is up (Wi-Fi, or Ethernet on a USB adapter) counts as online
+-if nmcli -t -f TYPE,STATE device 2>/dev/null | grep -Eq '^(wifi|ethernet):connected'; then rm -f "$STAMP"; exit 0; fi
++# any connection that is up (Wi-Fi, or Ethernet on a USB adapter) counts as online; but not the one over the USB port of
++# the device (DEVTYPE=gadget), if NetworkManager has it: at the other end of that cable is a computer, not a network
++online=$(nmcli -t -f TYPE,STATE,DEVICE device 2>/dev/null | grep -E '^(wifi|ethernet):connected' |
++    while IFS=: read -r _ _ dev; do grep -qsx DEVTYPE=gadget "/sys/class/net/$dev/uevent" || echo yes; done)
++if [ -n "$online" ]; then rm -f "$STAMP"; exit 0; fi
+ 
+ # The file counts the checks in a row that found no network, one a minute. Not the seconds: /proc/uptime goes on while
+ # the device is suspended, and after a night with the router off it would wake up to an open setup network.

@@ -1,0 +1,47 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-FileCopyrightText: 2026 Andrea Mattera
+# What the screen shows while no application uses it (docs/screen.md): the setup from a phone, whose code is shown
+# nowhere else and which covers an application too, or the network, the address and how to log in. Settings:
+# /etc/default/echoshow-screen.
+[Unit]
+Description=Screen without an application
+ConditionPathExists=/dev/fb0
+# a failure that stays is not tried for ever; somebody who tries the settings starts it many times too
+StartLimitIntervalSec=600
+StartLimitBurst=20
+
+[Service]
+EnvironmentFile=-/etc/default/echoshow-screen
+ExecStart=/usr/local/sbin/echoshow-screen run
+# killed while the setup covered an application: that is in sight again. Who it was is written in the folder
+ExecStopPost=/usr/local/sbin/echoshow-screen uncover
+RuntimeDirectory=echoshow-screen
+RuntimeDirectoryPreserve=yes
+Restart=on-failure
+RestartSec=10
+TimeoutStopSec=5
+# often only one processor is on, and an application needs it more
+Nice=10
+# root for the framebuffer, the backlight, the touch panel and the keys of root; the two capabilities to see which
+# programs have the framebuffer open, whoever runs them
+CapabilityBoundingSet=CAP_DAC_READ_SEARCH CAP_SYS_PTRACE
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=read-only
+# ProtectKernelTunables= and ProtectControlGroups= would leave /sys and /run open, with this kernel
+ReadOnlyPaths=/sys /proc/sys -/proc/sysrq-trigger
+ReadWritePaths=-/sys/class/leds/lcd-backlight
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+RestrictAddressFamilies=AF_UNIX AF_NETLINK
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+
+[Install]
+WantedBy=multi-user.target
