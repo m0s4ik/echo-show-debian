@@ -30,6 +30,8 @@ jobs:
         run: .github/scripts/check-private.sh
       - name: The installer, with a made-up device
         run: ./tests/test_install.py
+      - name: The letters on the screen
+        run: ./tests/test_screen.py
 
   build:
     name: Kernel, image, QEMU

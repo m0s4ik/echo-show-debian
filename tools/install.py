@@ -9,6 +9,10 @@
   tools/install.py --dry-run        looks at the files and at the device, says what it would do, writes nothing
   tools/install.py --restore        puts back the system there was before, or an earlier Debian
 
+It says first what it does, what is needed and how much it downloads, and waits for Enter: until then nothing of the
+release is downloaded, and no folder is made. It waits again before the device is needed. Not with --yes, and not when
+nobody is at a keyboard.
+
 Debian goes in a folder of /data, next to what is there, and `boot` is the only partition written. Five steps, each
 saying what comes next: the files, the device in its recovery (TWRP), the copies to go back with, Debian into /data, and
 `boot` from fastboot. Nothing is written to the device before a typed "yes"; a second one comes right before `boot`.
@@ -55,6 +59,7 @@ RELEASE_FILES = {"boot.img": "the kernel", "rootfs.tar.gz": "the system"}
 BY_NAME = "/dev/block/platform/bootdevice/by-name/"     # the partitions, as TWRP's own list calls them
 BOOT_SIZE = 16 << 20
 ROOM = 200 << 20                # what Debian needs in /data besides its files, to start for the first time
+ROOM_COPIES = 64 << 20          # what the copies of `boot` need on this computer, with some to spare
 ROOM_ALFRED = 950 << 20         # what the setup wants free before it installs Alfred (docs/wifi-setup.md)
 LINK_MAX = 100                  # TWRP's tar cuts the target of a longer link, without a word
 ENDED = "=ended="               # what the device says last, after a command line that went well
@@ -153,6 +158,13 @@ def answer(ask, question):
     return ask(f"  {paint(MARKS['do'][0], ACCENT, BOLD)} {question}: ").strip().lower()
 
 
+def pause(args, ask, what, no="nothing was written"):
+    """A stop between steps: the person reads what comes next and says when. Not with --yes, and not when nobody is at a
+    keyboard."""
+    if args.guided and answer(ask, f"Press {paint('Enter', BOLD)} to {what} (q stops)") in ("q", "quit", "n", "no"):
+        raise Stop(no)
+
+
 def confirm(args, ask, question, no):
     """Only a typed yes goes on, only no or q stops; anything else (an Enter by mistake) asks again."""
     while not args.yes:
@@ -182,10 +194,11 @@ def day(path):
 
 # --- programs of this computer ----------------------------------------------------------------------------------------
 
-def run(cmd, timeout=60, label=None, source=None, whole=False):
+def run(cmd, timeout=60, label=None, source=None, whole=False, progress=None):
     """A program, to its end: (exit status, what it said). One that does not end is stopped: a device that went away can
     keep adb and fastboot waiting for good. `source` is a file it reads, and how much of it is read is the progress
-    shown; `whole`: a Ctrl-C waits until it has ended."""
+    shown; without one, `progress` makes a percentage of all that it has said so far. `whole`: a Ctrl-C waits until it
+    has ended."""
     start = time.monotonic()
     size = os.fstat(source.fileno()).st_size if source else 0
     before = signal.signal(signal.SIGINT, signal.SIG_IGN) if whole else None
@@ -196,10 +209,13 @@ def run(cmd, timeout=60, label=None, source=None, whole=False):
                 try:
                     out = p.communicate(timeout=0.5)[0]
                     return p.returncode, out.decode("utf-8", "surrogateescape")
-                except subprocess.TimeoutExpired:
+                except subprocess.TimeoutExpired as so_far:
                     waited = int(time.monotonic() - start)
                     if label and size:
                         pct = os.lseek(source.fileno(), 0, os.SEEK_CUR) * 100 // size
+                        status(label + left(start, pct), pct)
+                    elif label and progress:
+                        pct = min(99, progress(so_far.output or b""))       # the end is when it ends
                         status(label + left(start, pct), pct)
                     elif label:
                         status(f"{label} ... {waited} s")
@@ -214,40 +230,64 @@ def run(cmd, timeout=60, label=None, source=None, whole=False):
             signal.signal(signal.SIGINT, before)
 
 
+def on_ext4(size):
+    """What a file of this size takes on the disk, more or less."""
+    return -(-size // 4096) * 4096
+
+
+def by_lines(pattern, weigh, total):
+    """A `progress` for run(): what each whole line that came is worth, by `weigh`, out of a total in bytes."""
+    at = done = 0
+
+    def progress(said):
+        nonlocal at, done
+        end = said.rfind(b"\n") + 1
+        done += sum(weigh(m) for m in re.finditer(pattern, said[at:end], re.M))
+        at = max(at, end)
+        return done * 100 // max(1, total)
+    return progress
+
+
 def last_line(said, serial):
     """What a program said at the end, without the serial number: adb and fastboot put it in some of their errors."""
     return ([x.strip() for x in said.splitlines() if x.strip()] or ["it said nothing"])[-1].replace(serial, "...")[:200]
 
 
 def need_tools(ask):
+    """adb and fastboot, or Stop. True when they were there already: what is installed here is said here."""
     missing = [t for t in ("adb", "fastboot") if not shutil.which(t)]
     if missing and sys.platform == "darwin" and shutil.which("brew"):
         note("do", f"{' and '.join(missing)}, the programs that talk to the device, are not on this computer yet")
         explain("Homebrew installs them, from Google's Android platform tools.")
-        if answer(ask, "Install them now? Enter = yes, n = no") not in ("n", "no"):
+        if answer(ask, "Install them now? Enter = yes, n = no") not in ("n", "no", "q", "quit"):
             code, said = run(["brew", "install", "--cask", "android-platform-tools"], 900,
                              "Installing adb and fastboot")
             missing = [t for t in missing if not shutil.which(t)]
             if code or missing:
                 raise Stop(f"Homebrew did not install them ({last_line(said, 'no serial')})")
             note("ok", "adb and fastboot installed")
+            return False
     if missing:
         how = ("brew install --cask android-platform-tools     (Homebrew: https://brew.sh)"
                if sys.platform == "darwin" else "sudo apt install adb fastboot     (Debian, Ubuntu)")
         raise Stop(f"{' and '.join(missing)} not found on this computer. To install: {how}\n"
                    "    or, for any system, https://developer.android.com/tools/releases/platform-tools")
+    return True
 
 
-def sha256(path):
+def sha256(path, label=None):
+    """The checksum of a file; with a label its bar is shown."""
     h = hashlib.sha256()
     with open(path, "rb") as f:
-        for chunk in iter(lambda: f.read(1 << 20), b""):
+        source = Counted(f, label, os.path.getsize(path)) if label else f
+        for chunk in iter(lambda: source.read(1 << 20), b""):
             h.update(chunk)
     return h.hexdigest()
 
 
 # --- the files --------------------------------------------------------------------------------------------------------
 
+Release = collections.namedtuple("Release", "name urls sizes")
 Files = collections.namedtuple("Files", "boot image rootfs folder tree version size long_links lost wifi")
 # What is compared of a file: a time and a sum when it has contents, the target of a link, the numbers of a device.
 Entry = collections.namedtuple("Entry", "mode uid gid device size mtime what")
@@ -264,12 +304,14 @@ def entry(mode, uid, gid, major, minor, size, mtime, what):
     return Entry(mode, uid, gid, (major, minor), size, mtime, what)
 
 
-def listing(archive, more=None):
+def listing(archive, label, more=None):
     """{name: Entry} of everything in an archive, read to its end. In `more`: which image it is, and the files that have
     something else, which TWRP's tar does not know of."""
     tree = {}
-    with tarfile.open(archive, "r:gz") as t:
+    with open(archive, "rb") as raw, tarfile.open(fileobj=raw, mode="r:gz") as t:
+        bar = Bar(label, os.path.getsize(archive))
         for m in t:
+            bar.at(raw.tell())
             name = os.path.normpath(m.name)
             if name.startswith(("/", "../")) or name == "..":
                 raise Stop(f"{archive} would write outside its folder ({name}): not used")
@@ -281,6 +323,7 @@ def listing(archive, more=None):
                 h, f = hashlib.sha256(), t.extractfile(m)
                 for chunk in iter(lambda f=f: f.read(1 << 20), b""):
                     h.update(chunk)
+                    bar.at(raw.tell())
                     if more is not None and name == VERSION:
                         more["version"] = chunk.decode().splitlines()[0].strip()
                 what = h.hexdigest()
@@ -312,9 +355,9 @@ def download(url, path, what):
     os.replace(path + ".part", path)
 
 
-def fetch_release(tag, folder):
-    """The files of a release, in a folder of their own with its SHA256SUMS -> that folder. check_files() compares them.
-    Without a tag, the latest: a candidate never is, and has to be named."""
+def find_release(tag):
+    """What GitHub says of a release; none of its files is downloaded yet. Without a tag, the latest: a candidate never
+    is, and has to be named."""
     where = f"https://api.github.com/repos/{PROJECT}/releases/" + (f"tags/{tag}" if tag else "latest")
     ask = urllib.request.Request(where, headers={"User-Agent": "echo-show-install",
                                                  "Accept": "application/vnd.github+json"})
@@ -326,25 +369,43 @@ def fetch_release(tag, folder):
     except (OSError, ValueError) as e:
         raise Stop(f"cannot reach GitHub ({e}): try again, or give files of your own with --files") from None
     name = str(release.get("tag_name", tag))
-    assets = {a["name"]: a["browser_download_url"] for a in release.get("assets", [])}
-    missing = [n for n in ("SHA256SUMS", *RELEASE_FILES) if n not in assets]
+    assets = {a["name"]: a for a in release.get("assets", [])}
+    wanted = ("SHA256SUMS", *RELEASE_FILES)
+    missing = [n for n in wanted if n not in assets]
     if missing or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", name):
         raise Stop(f"release {name} of {PROJECT} has no {' and no '.join(missing) or 'usable name'}")
-    folder = os.path.join(folder, f"image-{name}")
+    return Release(name, {n: assets[n]["browser_download_url"] for n in wanted}, {n: assets[n]["size"] for n in wanted})
+
+
+def release_folder(release, folder):
+    return os.path.join(folder, f"image-{release.name}")
+
+
+def to_download(release, folder):
+    """Bytes of the release that are not in its folder yet, going by the sizes: the checksums come with the download."""
+    paths = {n: os.path.join(release_folder(release, folder), n) for n in RELEASE_FILES}
+    return sum(release.sizes[n] for n, path in paths.items()
+               if not os.path.isfile(path) or os.path.getsize(path) != release.sizes[n])
+
+
+def fetch_release(release, folder):
+    """The files of a release, in a folder of their own with its SHA256SUMS -> that folder. check_files() compares
+    them."""
+    folder = release_folder(release, folder)
     os.makedirs(folder, mode=0o700, exist_ok=True)
     try:
         sums = os.path.join(folder, "SHA256SUMS")
-        download(assets["SHA256SUMS"], sums, "the checksums")
+        download(release.urls["SHA256SUMS"], sums, "the checksums")
         with open(sums) as f:
             known = {line[66:].strip(): line[:64] for line in f}
         for n, what in RELEASE_FILES.items():
             path = os.path.join(folder, n)
             here = os.path.isfile(path) and sha256(path) == known.get(n)
             if not here:
-                download(assets[n], path, what)
+                download(release.urls[n], path, what)
                 if sha256(path) != known.get(n):
                     os.remove(path)
-                    raise Stop(f"{n} does not match the checksum of release {name}: removed, nothing written")
+                    raise Stop(f"{n} does not match the checksum of release {release.name}: removed, nothing written")
             note("ok", f"{what[0].upper()}{what[1:]}: " +
                  paint(f"{'already here' if here else 'downloaded'}, checksum right", DIM))
     except OSError as e:
@@ -363,10 +424,9 @@ def check_files(folder):
         raise Stop(f"{CHECK_BOOT} is missing: run this script from a whole copy of the repository")
     with open(sums) as f:
         known = {line[66:].strip(): line[:64] for line in f}
-    status("Checking the files ...")
     with open(boot, "rb") as f:                             # as it is now: a new build writes over the file
         image = f.read()
-    for path, have in ((boot, hashlib.sha256(image).hexdigest()), (rootfs, sha256(rootfs))):
+    for path, have in ((boot, hashlib.sha256(image).hexdigest()), (rootfs, sha256(rootfs, "Checking the files"))):
         if known.get(os.path.basename(path)) != have:
             raise Stop(f"{path} is not the file that {sums} speaks of: get it again, or build it again")
     starts, target, said = looks_for(boot)
@@ -379,10 +439,9 @@ def check_files(folder):
         raise Stop(f"{boot} looks for Debian in " + (f"a folder named {target}" if target else "the whole of userdata")
                    + ", and this script puts it in a folder next to what is there: write ROOT_DIR=echo-show-debian in "
                    "image/config.env and build the image again")
-    status("Reading rootfs.tar.gz ...")
     more = {}
     try:
-        tree = listing(rootfs, more)
+        tree = listing(rootfs, "Reading rootfs.tar.gz", more)
     except (tarfile.TarError, EOFError, OSError, zlib.error, KeyError) as e:
         raise Stop(f"{rootfs} cannot be used ({e!r})") from None
     if "version" not in more or "usr/lib/systemd/systemd" not in tree:
@@ -556,10 +615,11 @@ class Twrp:
     def __init__(self, serial):
         self.serial = serial
 
-    def sh(self, line, timeout=60, label=None, source=None):
+    def sh(self, line, timeout=60, label=None, source=None, progress=None):
         """A command line in its shell -> what it says. Stop when it fails, or when its last word does not arrive: the
         adb of Debian and Ubuntu (29, 34) ends with 0 when the connection drops in the middle."""
-        code, said = run(["adb", "-s", self.serial, "shell", f"{line} && echo {ENDED}"], timeout, label, source)
+        code, said = run(["adb", "-s", self.serial, "shell", f"{line} && echo {ENDED}"], timeout, label, source,
+                         progress=progress)
         said, ended, errors = said.rpartition(ENDED + "\n")     # errors come by a way of their own, and can be late
         if code or not ended:
             raise Stop(f"the device did not do what it was asked ({last_line(said + errors, self.serial)}). What is "
@@ -588,12 +648,20 @@ class Twrp:
             sleep(3)
         return False
 
-    def listing(self, folder, label):
+    def listing(self, folder, label, size):
         """{name: Entry} of everything in a folder, read again from the disk and not from memory. Sockets are left out:
-        they are nothing without their program."""
-        self.sh("sync; echo 3 > /proc/sys/vm/drop_caches; true")
-        names = self.sh(f"cd {folder} && find . ! -type s -exec stat -c '%f|%u|%g|%t|%T|%s|%Y|%N' {{}} +", 900, label)
-        sums = self.sh(f"cd {folder} && find . -type f -exec sha256sum {{}} +", 1800, label)
+        they are nothing without their program. `size`: what it takes on the disk, more or less, for the first bar; the
+        second one goes by the sizes that the first pass found."""
+        self.sh("sync; echo 3 > /proc/sys/vm/drop_caches; true", 300, f"{label}: the device's disk")
+        names = self.sh(f"cd {folder} && find . ! -type s -exec stat -c '%f|%u|%g|%t|%T|%s|%Y|%N' {{}} +", 900,
+                        f"{label}: names", progress=by_lines(rb"^[0-9a-f]+\|(?:[0-9a-f]+\|){4}(\d+)\|",
+                                                                    lambda m: on_ext4(int(m[1])), size))
+        files = re.finditer(r"^8[0-9a-f]{3}\|(?:[0-9a-f]+\|){4}(\d+)\|-?\d+\|`(.*)'$", names, re.M)
+        sizes = {m[2]: int(m[1]) for m in files}
+        sums = self.sh(f"cd {folder} && find . -type f -exec sha256sum {{}} +", 1800, f"{label}: contents",
+                       progress=by_lines(rb"^[0-9a-f]{64}  (.*)$",
+                                         lambda m: sizes.get(m[1].decode("utf-8", "surrogateescape"), 0),
+                                         sum(sizes.values())))
         known = {os.path.normpath(x[66:]): x[:64] for x in re.split(r"\n(?=[0-9a-f]{64}  )", sums.rstrip("\n"))}
         tree = {}
         for x in re.split(r"\n(?=[0-9a-f]+\|\d+\|\d+\|)", names.rstrip("\n")):
@@ -608,19 +676,29 @@ class Twrp:
         return tree
 
 
+class Bar:
+    """How much of a known size is done, shown when the percentage changes."""
+
+    def __init__(self, label, size):
+        self.label, self.size, self.shown, self.start = label, max(1, size), -1, time.monotonic()
+
+    def at(self, done):
+        pct = done * 100 // self.size
+        if pct > self.shown:
+            self.shown = pct
+            status(self.label + left(self.start, pct), pct)
+
+
 class Counted:
     """An open file that shows how much of it was read."""
 
     def __init__(self, f, label, size):
-        self.f, self.label, self.size, self.done, self.shown = f, label, max(1, size), 0, -1
-        self.start = time.monotonic()
+        self.f, self.done, self.bar = f, 0, Bar(label, size)
 
     def read(self, n=-1):
         data = self.f.read(n)
         self.done += len(data)
-        if self.done * 100 // self.size != self.shown:
-            self.shown = self.done * 100 // self.size
-            status(self.label + left(self.start, self.shown), self.shown)
+        self.bar.at(self.done)
         return data
 
 
@@ -720,7 +798,7 @@ def save_data(twrp, folder, used):
     if free < used + (64 << 20):
         raise Stop(f"the copy of /data can take {megabytes(used)} in {folder}, and {megabytes(free)} are free. Nothing "
                    "was written. Make room, or give another folder with --backup-dir")
-    tree = twrp.listing("/data", "Reading what is in /data")
+    tree = twrp.listing("/data", "Reading /data", used)
     path, part = os.path.join(folder, time.strftime("data-%Y%m%d-%H%M%S.tar.gz")), os.path.join(folder, "data.part")
     kinds = {v: k for k, v in KINDS.items() if k != tarfile.AREGTYPE}
 
@@ -738,8 +816,7 @@ def save_data(twrp, folder, used):
     try:
         twrp.read("cd /data && find . -type f -exec cat {} + 2>/dev/null", take, "Copying /data to this computer",
                   sum(e.size for e in tree.values()))
-        status("Checking the copy of /data ...")
-        wrong = unlike(tree, listing(part))
+        wrong = unlike(tree, listing(part, "Checking the copy of /data"))
     except (OSError, EOFError, tarfile.TarError) as e:
         if getattr(e, "errno", None):                       # of this computer: its disk is full
             raise
@@ -763,7 +840,7 @@ def put_debian(twrp, files, data, backup):
         twrp.sh(f"tar -xzp -C {new}", 1800, "Copying Debian", f)
     for name, link in files.long_links.items():
         twrp.sh(f"ln -sfn {shlex.quote(link)} {shlex.quote(f'{new}/{name}')}")
-    wrong = unlike(files.tree, twrp.listing(new, "Reading it back from the device"))
+    wrong = unlike(files.tree, twrp.listing(new, "Reading it back", files.size))
     if wrong:
         raise Stop(f"{len(wrong)} files are not on the device as they should be ({', '.join(wrong[:3])}). They are in "
                    f"{new}, which nothing starts; what was there before is as it was. Run this again, with another "
@@ -797,7 +874,8 @@ class Fastboot:
 
     def flash_boot(self, path):
         """The only write to a partition in this script."""
-        code, said = run(["fastboot", "-s", self.serial, "flash", "boot", path], 120, "Writing `boot`", whole=True)
+        code, said = run(["fastboot", "-s", self.serial, "flash", "boot", path], 120, "Writing `boot`", whole=True,
+                         progress=lambda said: 50 * said.count(b"OKAY"))    # it is sent, then it is written
         if code or not re.search(r"writing 'boot'\S*\s+OKAY", said, re.I):
             raise Stop(f"fastboot does not say that `boot` is written ({last_line(said, self.serial)}).\n"
                        "    Leave the device as it is, in fastboot, and do not unplug it. By hand, the same again:\n"
@@ -848,12 +926,45 @@ def two_already(target, first, second, safe, finished, back):
     return text
 
 
-def install(args, ask):
+def intro(args, release):
+    """The first screen: what this is, what the person needs, what this computer has. It downloads and makes nothing."""
+    say(f"  This puts Debian on an Echo Show 5 of the 1st generation, in {STEPS} steps: the files, the device in its")
+    say("  recovery (TWRP), a copy of its `boot` to go back with, Debian next to what is there, and `boot`.")
+    explain("What takes long shows how far it is. Ctrl-C stops at any time; run it again to go on.")
+    if args.dry_run:
+        note("ok", "--dry-run: the files and the device are looked at, nothing is written to the device")
+    say()
+    say(paint("  You need", BOLD))
+    note("do", "the Echo Show 5, already unlocked: that comes first, and by hand")
+    explain("  " + UNLOCK)
+    note("do", "its power supply, and a micro-USB cable that carries data, to this computer")
+    folder = there = os.path.abspath(args.backup_dir)
+    while not os.path.isdir(there):                         # it is not made yet: the disk that it will be on
+        there = os.path.dirname(there)
+    free = shutil.disk_usage(there).free
+    size = to_download(release, folder) if release else 0
+    need = size + (0 if args.dry_run else ROOM_COPIES)
+    if not release:
+        what = f"your own files, in {os.path.abspath(args.files)}: nothing to download"
+    elif size:
+        what = f"{megabytes(size)} to download: Debian and its kernel, release {release.name}"
+    else:
+        what = f"the files of release {release.name}, here already: one with a wrong checksum is downloaded again"
+    note("ok", what)
+    room = f"{free >> 30} GB" if free >> 30 else megabytes(free)
+    if need:
+        note("stop" if free < need else "ok", f"{megabytes(need)} of disk in {folder} {paint(f'({room} free)', DIM)}")
+    if free < need:
+        raise Stop(f"{megabytes(need)} are needed in {folder}, and {megabytes(free)} are free. Nothing was written. "
+                   "Make room, or give another folder with --backup-dir")
+
+
+def install(args, ask, release):
     step(1, "The files")
-    if not args.files:
-        explain("The kernel and the system come from the release on GitHub (about 100 MB), into")
+    if release:
+        explain(f"The kernel and the system come from release {release.name} on GitHub, into")
         explain(f"{os.path.abspath(args.backup_dir)}. Each is checked against the release's checksums.")
-    files = check_files(args.files or fetch_release(args.release, args.backup_dir))
+    files = check_files(fetch_release(release, args.backup_dir) if release else args.files)
     note("ok", f"{files.version}")
     explain(f"{len(files.tree)} files and folders, for /data/{files.folder}; the checksums are right, and the "
             "bootloader would start it.")
@@ -864,6 +975,9 @@ def install(args, ask):
 
     step(2, "The device, in TWRP")
     explain("TWRP is the recovery that came with the unlock. It lets this computer read the device, and write /data.")
+    explain("Have the USB cable and the device's power supply at hand.")
+    pause(args, ask, "see how", "nothing was written to the device" +
+          (f". What was downloaded stays in {os.path.abspath(args.backup_dir)}" if release else ""))
     twrp = Twrp(find("recovery"))
     data = look(twrp)
     same_device(args.backup_dir, twrp.serial)
@@ -886,7 +1000,7 @@ def install(args, ask):
             raise Stop(f"{target} is there, and is not a system of this project. Nothing was written. Give it another "
                        "name, or build the image with another ROOT_DIR")
         if version == files.version:
-            changed = unlike(files.tree, twrp.listing(target, "Looking at the Debian there"))
+            changed = unlike(files.tree, twrp.listing(target, "The Debian there", files.size))
             whole = not [n for n in changed if n == VERSION or n.endswith(".ko")]
             # Never started; or it was, and only its `boot` is missing: a run stopped before it, or a --restore since.
             done = not changed or whole and not ours
@@ -1126,21 +1240,23 @@ def main(argv=None, ask=input):
     ap.add_argument("--dry-run", action="store_true", help="look at the files and at the device, write nothing")
     ap.add_argument("--yes", action="store_true", help="do not ask before writing")
     args = ap.parse_args(argv)
+    args.guided = sys.stdin.isatty() and not args.yes
     try:
         banner("back to what was there" if args.restore else "Debian")
-        need_tools(ask)
         if args.restore:
+            need_tools(ask)
             restore(args, ask)
             return 0
-        say(f"  This puts Debian on an Echo Show 5 of the 1st generation, in {STEPS} steps.")
-        explain("Ctrl-C stops at any time; run it again to go on.")
+        if not args.files:
+            status("Looking at the release ...")
+        release = None if args.files else find_release(args.release)
+        intro(args, release)
+        if need_tools(ask):
+            note("ok", "adb and fastboot, the programs that talk to it")
         say()
-        say(paint("  You need", BOLD))
-        note("do", "the Echo Show 5, already unlocked: that comes first, and by hand")
-        explain("  " + UNLOCK)
-        note("do", "its power supply, and a micro-USB cable that carries data, to this computer")
-        note("ok", "adb and fastboot, the programs that talk to it")
-        install(args, ask)
+        explain("Nothing is written to the device before you type yes.")
+        pause(args, ask, "start")
+        install(args, ask, release)
     except Stop as e:
         say()
         note("stop", f"Stopped: {e}")

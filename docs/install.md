@@ -4,8 +4,10 @@ Debian on an Echo Show 5 (1st generation, `checkers`) that is already unlocked, 
 goes in a folder of `/data`, next to what is there, and the only partition written is `boot`, after a copy of it.
 
 > **State**: the script has been tried with a made-up device, cut off at every command it sends, going in and going back
-> ([tests/test_install.py](../tests/test_install.py)), and with TWRP's own programs in a container. **Not on a real Echo
-> Show yet.** The same steps were done by hand on one, on 25 December 2026 ([first-trial.md](first-trial.md)).
+> ([tests/test_install.py](../tests/test_install.py)), and with TWRP's own programs in a container. **On a real Echo Show
+> 5, once**, on 26 December 2026, with `--release v0.1-rc2`: the copies of `boot` and of `/data`, Debian beside an earlier
+> one, which became `.old`, `boot` written, and the first start. **Not on a real one yet**: `--restore`, and what has
+> changed in the script since, for v0.1: the first screen, the question before the download and the bars.
 
 ## Before
 
@@ -22,11 +24,17 @@ goes in a folder of `/data`, next to what is there, and the only partition writt
 ## Run it
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/m0s4ik/echo-show-debian/main/tools/install.sh | sh -s -- --release v0.1-rc2
+curl -fsSL https://raw.githubusercontent.com/m0s4ik/echo-show-debian/main/tools/install.sh | sh
 ```
 
-`--release` names a candidate; without it the script takes the latest release, and there is none yet. Options go after
-`sh -s --`: `--dry-run` looks at the files and at the device, and writes nothing to it. In a copy of the repository the same script is `tools/install.py`, as below.
+It takes the latest release. Options go after `sh -s --`. `--release v0.1` stays with that one; it names a candidate
+too, which is never the latest. `--dry-run` downloads the files, looks at them and at the device, and writes nothing to
+it. In a copy of the repository the same script is `tools/install.py`, as below.
+
+First it says what it does, what you need, how much it will download and where it goes, and waits for Enter: until then
+it downloads nothing of the release and makes no folder, and `q` leaves everything as it was. It waits for Enter again
+before it needs the device. With `--yes`, or with nobody at a keyboard, it does not wait. If `adb` and `fastboot` are
+missing on a Mac with Homebrew, it offers to install them, with a question of its own.
 
 It says which buttons to hold and when, and before the first `yes` it lists what it will do. Stopped at any point, by
 you or by a cable, it is run again and goes on.

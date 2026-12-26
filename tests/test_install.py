@@ -15,6 +15,7 @@ import io
 import json
 import os
 import pathlib
+import pty
 import random
 import re
 import shlex
@@ -176,9 +177,14 @@ class Program:
             except SystemExit as e:
                 assert isinstance(e.code, int), e.code
                 self.returncode = e.code
-        self.stdout = io.BytesIO(out.buffer.getvalue())
+        self.stdout, self.looks = io.BytesIO(out.buffer.getvalue()), 0
 
     def communicate(self, timeout=None):
+        """It takes its time: what it says comes in three parts, as with a real one."""
+        self.looks += 1
+        if timeout and self.looks < 3:
+            said = self.stdout.getvalue()
+            raise subprocess.TimeoutExpired("", timeout, said[:len(said) * self.looks // 3])
         return self.stdout.read(), None
 
     def kill(self):
@@ -283,8 +289,9 @@ class Echo:
             return
         self.read = len(self.screen.getvalue())
 
-    def run(self, *args, answers=("yes", "", "yes"), copies=None, files=None):
-        """-> the exit status. `answers`: what is typed, in order; one question more is an error."""
+    def run(self, *args, answers=("yes", "", "yes"), copies=None, files=None, keyboard=False):
+        """-> the exit status. `answers`: what is typed, in order; one question more is an error. `keyboard`: standard
+        input is a terminal, and it waits for Enter between steps."""
         answers = list(answers)
         self.screen, self.read, self.naps = io.StringIO(), 0, 0
 
@@ -299,6 +306,7 @@ class Echo:
         if files != "":
             args += ["--files", str(files or self.here / "files")]
         with contextlib.redirect_stdout(self.screen), mock.patch.dict(os.environ, self.environment()), \
+                mock.patch.object(sys, "stdin", types.SimpleNamespace(isatty=lambda: keyboard)), \
                 mock.patch.object(inst.glob, "glob", lambda _: ["a port"] * (self.state == "system")), \
                 mock.patch.object(inst, "sleep", self.person), mock.patch.object(inst, "BOOT_SIZE", self.size), \
                 mock.patch.object(inst, "looks_for", looks_for), \
@@ -366,13 +374,16 @@ class Case(unittest.TestCase):
 class FromARelease(Case):
     """No --files: what a person does, with the line of the README."""
 
+    def size(self, name):
+        return (self.files / name).stat().st_size if (self.files / name).exists() else 0
+
     def github(self, tag="v0.1-rc1", without=(), spoil=None):
         """GitHub's answers, for urlopen; self.asked: what was asked."""
         self.asked = []
         names = [n for n in ("boot.img", "rootfs.tar.gz", "SHA256SUMS", "packages.txt") if n not in without]
         api = f"https://api.github.com/repos/{inst.PROJECT}/releases/"
-        there = {api + "tags/" + tag: json.dumps({"tag_name": tag, "assets": [
-            {"name": n, "browser_download_url": f"https://example.org/{n}"} for n in names]}).encode()}
+        assets = [{"name": n, "browser_download_url": f"https://example.org/{n}", "size": self.size(n)} for n in names]
+        there = {api + "tags/" + tag: json.dumps({"tag_name": tag, "assets": assets}).encode()}
         for n in names:
             if (self.files / n).exists():
                 there[f"https://example.org/{n}"] = (self.files / n).read_bytes()
@@ -403,6 +414,44 @@ class FromARelease(Case):
         self.assertEqual(e.run("--restore", files="", answers=["", "yes"]), 0, e.output)
         self.assertEqual(e.boot(), e.before)
 
+    def test_nothing_is_downloaded_before_enter(self):
+        """At a keyboard: until the first Enter it has only asked GitHub what there is, and made no folder."""
+        api = f"https://api.github.com/repos/{inst.PROJECT}/releases/tags/v0.1-rc1"
+        for word, code in ("q", 1), ("no", 1), (KeyboardInterrupt, 130):
+            e = self.echo(OTHER)
+            before = sorted(e.here.iterdir())
+            with self.subTest(word), self.github():
+                self.assertEqual(e.run("--release", "v0.1-rc1", files="", answers=[word], keyboard=True), code)
+                self.assertEqual((self.asked, sorted(e.here.iterdir()), e.log), ([api], before, []))
+                self.assertIn("1 MB to download: Debian and its kernel, release v0.1-rc1", e.output)
+                self.assertNotIn("Step 1", e.output)
+        e = self.echo(OTHER)
+        with self.github():                                             # stopped at the second one: the files stay
+            self.assertEqual(e.run("--release", "v0.1-rc1", files="", answers=["", "q"], keyboard=True), 1, e.output)
+            self.assertEqual((len(self.asked), e.log, kept(e)), (4, [], []))
+            self.assertIn("What was downloaded stays in", e.output)
+        with self.github():
+            self.assertEqual(e.run("--release", "v0.1-rc1", files="", answers=["", "", "yes", "n", "yes"],
+                                   keyboard=True), 0, e.output)
+        self.assertIn("the files of release v0.1-rc1, here already", e.output)
+        self.assertEqual((len(self.asked), e.left), (2, []))
+
+    def test_who_is_not_asked_to_press_enter(self):
+        """--yes, and nobody at a keyboard; --dry-run at a keyboard waits, as it downloads too."""
+        for args, answers, keyboard in ((["--yes"], [], True), (["--yes"], [], False), (["--dry-run"], [], False),
+                                        (["--dry-run"], ["", ""], True), (["--dry-run", "--yes"], [], True)):
+            e = self.echo(OTHER)
+            with self.subTest(args, keyboard=keyboard), self.github():
+                self.assertEqual(e.run("--release", "v0.1-rc1", *args, files="", answers=answers, keyboard=keyboard), 0,
+                                 e.output)
+                self.assertEqual((e.left, len(self.asked)), ([], 4))
+
+    def test_no_room_on_this_computer(self):
+        e = self.echo(OTHER)
+        with self.github(), mock.patch.object(inst.shutil, "disk_usage", lambda _: mock.Mock(free=1 << 20)):
+            self.untouched(e.run("--release", "v0.1-rc1", files="", answers=[], keyboard=True), "1 MB are free")
+        self.assertEqual((len(self.asked), e.copies.exists()), (1, False))
+
     def test_releases_that_cannot_be_used(self):
         for more, args, word in (({}, [], "release latest of"),
                                  ({"without": ["rootfs.tar.gz"]}, None, "no rootfs.tar.gz"),
@@ -420,7 +469,7 @@ class FromARelease(Case):
             ran.append(cmd[0])
             here.extend(("adb", "fastboot"))
             return 0, ""
-        for word, want in (("", ["brew"]), ("n", [])):
+        for word, want in (("", ["brew"]), ("n", []), ("q", [])):
             here.clear(), ran.clear()
             with mock.patch.object(inst.shutil, "which", lambda t: t if t == "brew" or t in here else None), \
                     mock.patch.object(inst.sys, "platform", "darwin"), mock.patch.object(inst, "run", run), \
@@ -442,6 +491,28 @@ class FromARelease(Case):
         self.assertEqual(list(self.here.glob("echo-show-install.*")), [])
         with mock.patch.dict(os.environ, {"ECHO_SHOW_COMMAND": "curl x | sh -s --"}):
             self.assertEqual(inst.command("--restore"), "curl x | sh -s -- --restore")
+
+
+    def test_the_one_line_at_a_keyboard(self):
+        """`curl | sh`: standard input is the script, and the answer comes from the terminal. q leaves no folder."""
+        e = self.echo()
+        env = {**os.environ, **e.environment(), "ECHO_SHOW_FROM": HERE.parent.as_uri(), "TMPDIR": str(self.here)}
+        line = (f"cat {shlex.quote(str(HERE.parent / 'tools' / 'install.sh'))} | sh -s -- --files "
+                f"{shlex.quote(str(self.files))} --backup-dir {shlex.quote(str(e.copies))}")
+        pid, terminal = pty.fork()
+        if not pid:
+            os.execve("/bin/sh", ["sh", "-c", line], env)
+        said, typed = b"", False
+        with contextlib.suppress(OSError):                              # Linux: the terminal is gone with its programs
+            while part := os.read(terminal, 4096):
+                said += part
+                if b"(q stops)" in said and not typed:
+                    typed = bool(os.write(terminal, b"q\n"))
+        os.close(terminal)
+        self.assertEqual(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]), 1, said)
+        self.assertIn(b"Stopped: nothing was written", said)
+        self.assertNotIn(b"Step 1", said)
+        self.assertEqual((e.copies.exists(), e.log, list(self.here.glob("echo-show-install.*"))), (False, [], []))
 
 
 class Install(Case):
@@ -475,6 +546,41 @@ class Install(Case):
                 body = m.linkname if m.issym() else t.extractfile(m).read().decode("latin-1") if m.isreg() else ""
                 self.assertEqual((m.mode, m.uid, m.gid, body),
                                  (stat.S_IMODE(n["mode"]), n["uid"], n["gid"], n["body"]))
+
+    def test_every_wait_has_its_bar(self):
+        """Wherever a total is known. None: the seconds, where a program does not say how far it is."""
+        e, shown = self.echo({**OTHER, **started("zero"), FOLDER + ".new": folder()}), {}
+
+        def status(msg, pct=None):
+            shown.setdefault(re.sub(r"( \.\.\.|, \d+ min left).*", "", msg), []).append(pct)
+
+        with mock.patch.object(inst, "status", status):
+            self.assertEqual(e.run(), 0, e.output)
+        bars = {label: seen for label, seen in shown.items() if seen != [None] * len(seen)}
+        self.assertEqual(set(shown) - set(bars), {
+            "TWRP is starting", "waiting for TWRP", "Taking away an unfinished copy",
+            "Reading /data: the device's disk", "Reading it back: the device's disk"})
+        self.assertEqual(set(bars), {
+            "Checking the files", "Reading rootfs.tar.gz", "Reading `boot`", "Reading /data: names",
+            "Reading /data: contents", "Copying /data to this computer", "Checking the copy of /data", "Copying Debian",
+            "Reading it back: names", "Reading it back: contents", "Writing `boot`"})
+        for label, seen in bars.items():
+            with self.subTest(label):
+                self.assertEqual(seen, sorted(seen))
+                self.assertTrue(0 <= seen[0] and 0 < seen[-1] <= 100, seen)
+
+    def test_a_bar_goes_by_the_bytes(self):
+        """A line that is not whole yet does not count, and each one counts once."""
+        progress = inst.by_lines(rb"^(\d+)$", lambda m: int(m[1]), 100)
+        said = b"", b"1", b"10\n2", b"10\n20\n", b"10\n20\n70\n"
+        self.assertEqual([progress(x) for x in said], [0, 0, 10, 30, 100])
+        shown = []
+        slow = "import time\nfor n in 10, 20, 70: print(n, flush=True); time.sleep(0.7)"
+        with mock.patch.object(inst, "status", lambda msg, pct=None: shown.append(pct)):
+            code, _ = inst.run([sys.executable, "-c", slow], label="Something", progress=inst.by_lines(
+                rb"^(\d+)$", lambda m: int(m[1]), 100))
+        self.assertEqual((code, shown), (0, sorted(shown)))
+        self.assertTrue({10, 30} <= set(shown) and max(shown) <= 99, shown)
 
     def test_the_copy_of_data_is_a_choice(self):
         e = self.echo(OTHER)

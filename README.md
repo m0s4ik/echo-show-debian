@@ -1,5 +1,16 @@
 # Echo Show Debian
 
+<p align="center"><img src="docs/images/echo-show-5.png" width="720" alt="An Echo Show 5 showing fastfetch: Debian GNU/Linux 13 (trixie) aarch64, kernel 4.9.337-checkers, memory 188 MiB of 966"></p>
+<p align="center"><sub>An Echo Show 5 with this system, and no application running. An illustration, not a photograph.</sub></p>
+
+[<img src="https://img.shields.io/github/v/release/m0s4ik/echo-show-debian?include_prereleases&logo=github&label=Release">](https://github.com/m0s4ik/echo-show-debian/releases)
+[<img src="https://github.com/m0s4ik/echo-show-debian/actions/workflows/ci.yml/badge.svg">](https://github.com/m0s4ik/echo-show-debian/actions/workflows/ci.yml)
+[<img src="https://img.shields.io/badge/Debian-13%20trixie-A81D33?logo=debian&logoColor=white">](https://www.debian.org)
+[<img src="https://img.shields.io/badge/kernel-4.9.337%20checkers-009900?logo=linux&logoColor=white">](docs/kernel.md)
+[<img src="https://img.shields.io/badge/arch-arm64-informational">](docs/hardware.md)
+[<img src="https://img.shields.io/badge/license-GPL--3.0--or--later-blue">](LICENSE)
+[<img src="https://img.shields.io/badge/Buy%20me%20a%20coffee-m0s4ik-FFDD00?logo=buymeacoffee&logoColor=black">](https://buymeacoffee.com/m0s4ik)
+
 A plain **Debian 13** for the **Amazon Echo Show**: systemd, apt, ssh, and nothing of Android left running. The first
 board is the **Echo Show 5, 1st generation** (2019, code name `checkers`). It is the sister of
 [thinksmart-view-debian](https://github.com/m0s4ik/thinksmart-view-debian), made for the same use: the small Linux
@@ -9,22 +20,24 @@ under a voice assistant, a panel or a clock.
 
 ## State
 
-**v0.1-rc2: a candidate, for who does not mind trying.** The system runs on a real Echo Show 5 since 25 December
-2026, beside the one that was there ([first trial](docs/first-trial.md)): Wi-Fi, ssh, sound, screen, touch. Every image
-is also started in QEMU ([tests/qemu.sh](tests/qemu.sh)), on a kernel of the same source without the drivers of the
-hardware.
+**v0.1: the first release.** The system runs on a real Echo Show 5 since 25 December 2026, beside the one that was there
+([first trial](docs/first-trial.md)): Wi-Fi, ssh, sound, screen, touch. The day after, its last candidate, v0.1-rc2, was
+installed there from beginning to end, with the script below and a phone. v0.1 corrects what was seen then: these
+corrections, and the image of v0.1 itself, were tried with the tests and in QEMU, and not on a device before the release.
+Every image is started in QEMU ([tests/qemu.sh](tests/qemu.sh)), on a kernel of the same source without the drivers of
+the hardware.
 
 | | |
 |---|---|
 | Kernel 4.9.337 for Debian 13, Wi-Fi and Bluetooth modules | builds |
 | Debian 13 with systemd 257 on that kernel, and a way out when it does not start | runs in QEMU |
 | Start on a real Echo Show 5, console over USB, Wi-Fi, ssh, watchdog | works |
-| Wi-Fi from a phone at the first start, screen with the code and the state | works in QEMU; on the device, not with a phone yet |
-| [Alfred](docs/wifi-setup.md#the-application-it-offers) installed from the same page | since v0.1-rc2, with home-companion 0.6.0-rc3 or later; works with made-up releases, not on the device yet |
+| Wi-Fi from a phone at the first start, screen with the code and the state | works, with a real phone too (v0.1-rc2) |
+| [Alfred](docs/wifi-setup.md#the-application-it-offers) installed from the same page | works on the device (v0.1-rc2), with home-companion 0.6.0-rc3; it wants 0.6.0 or its candidates ([which box to tick](#install-it)) |
 | Speaker, microphones, screen, touch, buttons | work ([what is still to be tried](docs/hardware.md)) |
 | Light sensor, Bluetooth, limits for the heat of the case | to do |
 | Graphics chip (Mali), and with it a web browser on the screen | no free driver for this kernel; programs draw with the processor |
-| [Installation script](docs/install.md) | works with a made-up device and with TWRP's own programs; not on a real one yet |
+| [Installation script](docs/install.md) | works on a real device (v0.1-rc2); the way back, `--restore`, only with a made-up one yet |
 
 ## What it is made of
 
@@ -66,19 +79,45 @@ The result is in `build/out/checkers/`. To start it without a device:
 
 ## Install it
 
-On an Echo Show 5 (1st generation) that is **already unlocked** with amonet, beside what is on it:
+On an Echo Show 5 (1st generation) that is **already unlocked** with amonet, beside what is on it. The unlock is not
+ours and is not done by this script: it is by hand, with
+[its authors' guide on XDA](https://xdaforums.com/t/unlock-root-twrp-unbrick-amazon-echo-show-5-1st-gen-2019-checkers.4762900/).
+It erases the device, can leave it dead for good if it is interrupted, and does not work with every version of Fire OS:
+read all of it first. Then:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/m0s4ik/echo-show-debian/main/tools/install.sh | sh -s -- --release v0.1-rc2
+curl -fsSL https://raw.githubusercontent.com/m0s4ik/echo-show-debian/main/tools/install.sh | sh
 ```
 
-It wants macOS or Linux, with Python 3.9 or later. It downloads the image, copies the partition `boot` to the computer,
-puts Debian in a folder of `/data`, asks once more and writes `boot`; `--restore` puts the old one back. What it needs,
-and every step by hand: [docs/install.md](docs/install.md).
+It wants macOS or Linux, with Python 3.9 or later. It says what it is about to do and waits for
+Enter; then it downloads the image (some 93 MB), copies the partition `boot` to the computer, puts Debian in a folder of
+`/data`, asks once more and writes `boot`; `--restore` puts the old one back. What it needs, and every step by hand: [docs/install.md](docs/install.md).
 
 Then the device asks a phone for the rest: your Wi-Fi network, a login and, if you want it,
 **[home-companion](https://github.com/m0s4ik/home-companion)**, that is Alfred, our voice assistant and smart display for
 Home Assistant. It is the same page as on the ThinkSmart View ([docs/wifi-setup.md](docs/wifi-setup.md)).
+
+> **Alfred wants home-companion 0.6.0 or later here.** While only a release candidate of 0.6.0 is out, open "advanced" on
+> that page and tick "also offer release candidates": the stable release before it, 0.5.0, is for the ThinkSmart View
+> alone, and its installation stops. The page asks GitHub at that moment, so the image stays the same when 0.6.0 is out.
+
+<p align="center"><img src="docs/images/echo-show-5-status.png" width="560" alt="An Echo Show 5 with no application running: the network, the address, who can log in and the ssh command"></p>
+<p align="center"><sub>What the screen shows while no application uses it: the network, the address and how to log in.</sub></p>
+
+The setup, as the screen shows it from the first start to the end:
+
+<table>
+<tr>
+<td><img src="docs/images/setup-waiting.png" alt="The screen at the first start: join the Wi-Fi of the setup, open the page or scan the code, enter the code"></td>
+<td><img src="docs/images/setup-wifi.png" alt="The page was opened: the list of what is left, the Wi-Fi first"></td>
+</tr>
+<tr>
+<td><img src="docs/images/setup-finish-installing.png" alt="Network, login, name and time zone are done; the application is being installed"></td>
+<td><img src="docs/images/setup-ready.png" alt="Ready: how to log in with ssh"></td>
+</tr>
+</table>
+
+<sub>Examples drawn by the screen's own program, with made-up data.</sub>
 
 ## Read more
 

@@ -4,10 +4,25 @@ A device without a Wi-Fi network opens one of its own, with a page that asks for
 can log in, and for a name and a time zone; and offers Alfred, the application. So one image is good for everybody, and
 holds nothing of a person.
 
+<table>
+<tr>
+<td><img src="images/setup-waiting.png" alt="The screen at the first start: join the Wi-Fi of the setup, open the page or scan the code, enter the code"></td>
+<td><img src="images/setup-wifi.png" alt="The page was opened: the list of what is left, the Wi-Fi first"></td>
+</tr>
+<tr>
+<td><img src="images/setup-finish-installing.png" alt="Network, login, name and time zone are done; the application is being installed"></td>
+<td><img src="images/setup-ready.png" alt="Ready: how to log in with ssh"></td>
+</tr>
+</table>
+
 > **State**: tried from beginning to end in QEMU, with simulated radios for the device, a router and a phone
 > ([tests/in-guest-setup.py](../tests/in-guest-setup.py)). On the device: the network it opens, the code on the screen,
-> opening by itself when the Wi-Fi goes away and closing when it is back. Not yet with a real phone. The application:
-> with made-up releases and in a container, not on the device.
+> opening by itself when the Wi-Fi goes away and closing when it is back. With v0.1-rc2 also from a real phone, at the
+> first start: network, login, name and time zone, and home-companion 0.6.0-rc3 installed from the page, in some four
+> minutes, and started. What v0.1 corrects was not on the device before the release: the screen said "Nobody is on
+> the setup network" with the phone on it, its letters changed size, and the installation stood still at one percentage.
+>
+> **Known**: when the application has been installed the setup network goes away for two or three seconds, and comes back.
 
 ## When it opens and closes
 
@@ -87,10 +102,11 @@ installed in the last step, with its progress on the page and on the screen, and
 - **It is the latest stable release.** With the box under "advanced" it is the newest release candidate, a version still
   being tested, if that is newer than the stable release; if not, the stable one. The page says which version, and how
   large, when GitHub answers.
-- **It must know this device.** home-companion does from 0.6.0-rc3. The stable release is still 0.5.0, for the
-  ThinkSmart View alone: here its installer stops before it changes anything ("mesa-freedreno is not installed"). So
-  until 0.6.0 is out, tick "also offer release candidates" under "advanced"; after a failure "change it" goes back to
-  the boxes, and "finish without it" ends the setup.
+- **It must know this device.** home-companion does from 0.6.0, and its candidates from 0.6.0-rc3. While only a
+  candidate of 0.6.0 is out, tick "also offer release candidates" under "advanced": the stable release before it, 0.5.0,
+  is for the ThinkSmart View alone, and here its installer stops before it changes anything ("mesa-freedreno is not
+  installed"). After a failure "change it" goes back to the boxes, and "finish without it" ends the setup. The page asks
+  GitHub at that moment, so nothing in the image changes when 0.6.0 is out.
 - **It wants room**: seven times its download, which is some 950 MB. The device looks before it downloads, and says
   how much is free if that is not enough.
 

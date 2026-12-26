@@ -9,7 +9,8 @@ covers an application, for as long as it is open. Tried on the device, and at ev
 
 **The setup from a phone**, while it is open: the Wi-Fi network to join, by name and as a QR code, the address of its
 page, and the **six digits** the page asks for, which are shown nowhere else. Then how far it has got, and at the end
-the `ssh` command.
+the `ssh` command. The letters are as large as it all fits; while a setup goes on they only get smaller, or they would
+change with every line of what is being installed ([tests/test_screen.py](../tests/test_screen.py)).
 
 **The status**, the rest of the time: the host name, the Wi-Fi network or the cable, the address, how to log in, the
 version of the image. It follows the network by itself. When something is missing it says what to do: how long until the

@@ -13,21 +13,20 @@ SPDX-License-Identifier: GPL-3.0-or-later
 ---
 --- a/image/rootfs/usr/local/sbin/thinksmart-app-install
 +++ b/image/rootfs/usr/local/sbin/thinksmart-app-install
-@@ -66,6 +66,7 @@ MAX_LIST = 8 << 20
+@@ -63,6 +63,7 @@ NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+~-]{0,199}")
+ MAX_BUNDLE = 1 << 30
+ MAX_SUMS = 1 << 20
+ MAX_LIST = 8 << 20
++SPACE = 7           # free space wanted before a download, in bundles: unpacked, installed, and what the installer adds
  RUN_TIMEOUT_S = 3600
  TRIES = 6
  INFO_KEEP_S = 3600
-+SPACE = 7           # free space wanted before a download, in bundles: unpacked, installed, and what the installer adds
- # how much of the whole each step is (the bar of the setup): the download moves inside its part; the installer gives no
- # percentage, so its part is filled by the time that goes by, slower and slower, and never to the end
- P_LOOKUP, P_DOWNLOAD, P_CHECK, P_INSTALL, P_LAST = 2, 5, 62, 66, 98
-@@ -382,6 +383,9 @@ def install(app, status=lambda step, percent: None, get=fetch, sleep=time.sleep,
+@@ -380,5 +381,8 @@ def install(app, status=lambda step, percent: None, get=fetch, sleep=time.sleep,
+         else:
+             release = json.loads(ask(API.format(repo=app["repo"])))
          version, name, url, sums_url = pick_release(app, release)
++        free, wanted = shutil.disk_usage(work).free, bundle_size(release, name) * SPACE
++        if free < wanted:
++            raise Failed(f"not enough space: {free // 10**6} MB free, {wanted // 10**6} MB wanted")
          what = f"downloading {version or name}"
          size = bundle_size(release, name)
-+        free = shutil.disk_usage(work).free
-+        if free < size * SPACE:
-+            raise Failed(f"not enough space: {free // 10**6} MB free, {size * SPACE // 10**6} MB wanted")
-         status(what, P_DOWNLOAD)
-         shown = [P_DOWNLOAD]
- 

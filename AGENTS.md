@@ -44,6 +44,7 @@ A wrong write can leave the device unable to start, some of them for good. So:
 | `tests/qemu.sh`, `in-guest*` | starts the image in QEMU and checks it from inside; `in-guest.sh` works on a device too |
 | `tests/rescue.py` | what the initramfs does when Debian cannot start, case by case, in QEMU |
 | `tools/install.py`, `tests/test_install.py` | Debian on an unlocked device, from a computer; its tests, with a made-up device (`tests/fake-echo.py`) |
+| `tests/test_screen.py` | the letters of the setup on the screen, from one picture to the next; needs nothing but Python |
 | `docs/` | how to install, how the device starts (`boot.md`), its hardware, what the screen shows, the kernel, a first trial, what may be published |
 
 ## Commands and checks

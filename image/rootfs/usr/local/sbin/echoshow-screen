@@ -232,6 +232,19 @@ def closing(state):
         return ""
 
 
+def smaller_only(sizes, part, choices, draw):
+    """The picture with the first of these choices that fits, each a size and whatever else, or with the last. Letters
+    that grow again when a line is shorter dance in front of who reads them: in each part of the setup they only get
+    smaller. "sizes" keeps the last one of every part, from a picture to the next."""
+    choices = [choice for choice in choices if choice[0] <= sizes.get(part, choice[0])]
+    for choice in choices:
+        page, fits = draw(*choice)
+        if fits:
+            break
+    sizes[part] = choice[0]
+    return page
+
+
 def way_in(state, squares, size, gap):
     """How to get to the page: join the network of the setup, open the address, enter the code."""
     page = Page()
@@ -302,17 +315,23 @@ def checklist(items, size, lines):
     return page
 
 
-def steps(state):
+def roomy(items):
+    """The checklist as if what is being installed, or will be, needed all the lines it can have. It says something else
+    every now and then, on one line or on three, and the size of everything would follow it."""
+    here = next((n for n, item in enumerate(items) if text(item, "state") in ("active", "pending")), len(items))
+    return items[:here] + [item | {"detail": "x" * 1000, "percent": None} for item in items[here:here + 1]] + \
+        items[here + 1:]
+
+
+def steps(state, sizes):
     """The checklist, what to do now, and at the bottom how to get back to the page."""
     at = text(state, "state")
     items = state.get("checklist")
     items = [item for item in items if isinstance(item, dict)][:30] if isinstance(items, list) else []
     ends = closing(state) if at in ("active", "failed") else ""
     bottom = BOTTOM - line(20) * (2 if ends else 1)
-    # As large as it all fits. A list that never does loses its first lines, those of what is already done.
-    sizes = [(size, 3, 0) for size in (40, 36, 33, 30, 28, 26, 24, 22, 20)]
-    sizes += [(20, 2, 0)] + [(20, 1, n) for n in range(31)]
-    for size, lines, skip in sizes:
+
+    def draw(size, lines, skip, items=items):
         page = checklist(items[skip:], size, lines)
         page.y += 8
         if at == "failed":
@@ -328,8 +347,15 @@ def steps(state):
             if text(state, "network_address"):
                 page.write(LEFT, "address " + text(state, "network_address"), 20, MUTED)
             page.write(LEFT, "Done. The setup network turns off in a minute.", 20, MUTED)
-        if page.y + 12 <= bottom:
-            break
+        return page, page.y + 12 <= bottom
+
+    def draw_with_room(*choice):
+        page, fits = draw(*choice)
+        return page, fits and (at != "finishing" or draw(*choice, roomy(items))[1])
+    # As large as it all fits. A list that never does loses its first lines, those of what is already done.
+    choices = [(size, 3, 0) for size in (40, 36, 33, 30, 28, 26, 24, 22, 20)]
+    choices += [(20, 2, 0)] + [(20, 1, n) for n in range(31)]
+    page = smaller_only(sizes, "finishing" if at == "failed" else at, choices, draw_with_room)
     page.y = bottom
     page.write(LEFT, ends, 20, MUTED)
     x = LEFT
@@ -346,16 +372,19 @@ def progress(state):
         if isinstance(items, list) else []
 
 
-def setup(state):
-    """The setup, from what it says of itself in state.json."""
-    at = text(state, "state")
+def setup(state, sizes=None):
+    """The setup, from what it says of itself in state.json. "sizes": those of the pictures before this one, if there
+    were any; see smaller_only."""
+    at, sizes = text(state, "state"), {} if sizes is None else sizes
+    if at == "starting":                        # from the beginning
+        sizes.clear()
     if at == "waiting" or state.get("away") is True and at in ("active", "failed"):
-        for size, gap in ((26, 24), (26, 18), (26, 13), (24, 12), (24, 8), (22, 10), (20, 8)):
+        def draw(size, gap):
             page = way_in(state, qr(text(state, "wifi_qr")), size, gap)
-            if page.y <= BOTTOM:
-                break
+            return page, page.y <= BOTTOM
+        page = smaller_only(sizes, "way in", ((26, 24), (26, 18), (26, 13), (24, 12), (24, 8), (22, 10), (20, 8)), draw)
     elif at in ("active", "finishing", "failed", "ready"):
-        page = steps(state)
+        page = steps(state, sizes)
     else:
         page = Page()
         page.title("setup")
@@ -626,6 +655,7 @@ class Screen:
         self.used_at = now                      # the last touch, or the last change that counts as one
         self.lost_at = None                     # since when there is no network
         self.state = self.info = None           # what is shown: the setup, or else the status
+        self.sizes = {}                         # of the letters of this setup (smaller_only)
         self.changed, self.shown = True, None   # is there something to draw, and what is on the screen
         self.level = self.panel = None
         self.own = False                        # is the next change of the light the one made here
@@ -707,6 +737,8 @@ class Screen:
             state = None
         if not isinstance(state, dict):
             state = self.state or {} if os.path.exists(STATE) else None
+        if state is None:
+            self.sizes.clear()
         if state != self.state:
             self.state, self.info, self.changed = state, None, True
 
@@ -756,7 +788,7 @@ class Screen:
     def draw(self, now):
         """What is not on the screen yet."""
         self.changed = False
-        picture = status(self.info) if self.state is None else setup(self.state)
+        picture = status(self.info) if self.state is None else setup(self.state, self.sizes)
         part = (0, 0, W, H) if self.shown is None else difference(self.shown, picture)
         if not part:
             return
@@ -916,6 +948,9 @@ def examples():
                                        item("apps", "pending", app)], {}),
         "finish-apps": ("finishing", [wifi, login, name, zone,
                                       item("apps", "active", app, detail="downloading v0.6.0", percent=38)], {}),
+        "finish-installing": ("finishing", [wifi, login, name, zone,
+                                            item("apps", "active", app, detail="installing v0.6.0, a few minutes (2:34): "
+                                                 "Debian packages to install: avahi-utils")], {}),
         "failed": ("failed", [wifi, login, name, zone,
                               item("apps", "error", app, error="https://downloads.example.org/home-companion/releases/"
                                                                "latest: HTTP 503")], closes),
