@@ -13,6 +13,7 @@ import hashlib
 import os
 import subprocess
 import sys
+import time
 import tomllib
 import urllib.error
 import urllib.request
@@ -38,10 +39,21 @@ def git(*args, cwd=None):
     return done.stdout.strip()
 
 
-def get(url):
+def get(url, tries=5, wait=time.sleep):
+    """The bytes at url. A server that is busy (429, 5xx) or does not answer is asked again, a little later each time;
+    any other answer (404 above all) is final at once."""
     request = urllib.request.Request(url, headers={"User-Agent": "upstream-lock"})
-    with urllib.request.urlopen(request, timeout=60) as answer:
-        return answer.read()
+    for attempt in range(1, tries + 1):
+        try:
+            with urllib.request.urlopen(request, timeout=60) as answer:
+                return answer.read()
+        except urllib.error.HTTPError as error:
+            if attempt == tries or not (error.code == 429 or error.code >= 500):
+                raise
+        except (urllib.error.URLError, TimeoutError):
+            if attempt == tries:
+                raise
+        wait(3 * 2 ** (attempt - 1))    # 3, 6, 12, 24 s
 
 
 def sha256(data):
