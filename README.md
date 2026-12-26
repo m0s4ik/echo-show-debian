@@ -16,6 +16,11 @@ board is the **Echo Show 5, 1st generation** (2019, code name `checkers`). It is
 [thinksmart-view-debian](https://github.com/m0s4ik/thinksmart-view-debian), made for the same use: the small Linux
 under a voice assistant, a panel or a clock.
 
+**⭐ If you have one of these devices gathering dust, give it a second life, and star the repo if it helps!**
+
+If this project saved you some time, you can also
+[buy me a coffee ☕](https://buymeacoffee.com/m0s4ik): it keeps the next one coming.
+
 <sub>This project is not affiliated with or endorsed by Amazon. Echo and Echo Show are trademarks of their owner.</sub>
 
 ## State
