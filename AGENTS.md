@@ -38,7 +38,7 @@ A wrong write can leave the device unable to start, some of them for good. So:
 | `image/build.sh`, `verify.sh` | Debian, initramfs and boot image of a board; the checks that stop a bad one |
 | `image/initramfs/` | `init`, the first program: finds Debian, checks the file system, starts systemd, or a rescue shell; `reboot-to`, a restart into fastboot |
 | `image/wifi-profile.py` | the NetworkManager profile of the network in `config.env` |
-| `image/patches/setup/` | our patches for the setup from a phone, which is thinksmart-view-debian's ([docs/wifi-setup.md](docs/wifi-setup.md)) |
+| `image/patches/setup/` | our patches for the setup from a phone, which is thinksmart-view-debian's, as is the application it offers ([docs/wifi-setup.md](docs/wifi-setup.md)) |
 | `image/rootfs/` | files added to Debian on every board |
 | `devices/BOARD/` | what one board needs: `board.env`, `rootfs/`, `verify.sh`; `check-boot.py`, the bootloader's rules for `boot.img` |
 | `tests/qemu.sh`, `in-guest*` | starts the image in QEMU and checks it from inside; `in-guest.sh` works on a device too |

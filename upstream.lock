@@ -82,28 +82,30 @@ use     = "the Wi-Fi channels and powers allowed in each country, compiled into 
 "db.txt"  = "b71c815bd90c284131a27ab5af6fb4951b3580dc8af83345f31fcd34c5cd0581"
 "LICENSE" = "678b0df753c86198fc496d1f1033429bbd57f101472132ee7eaaf9f5e0a7fae1"
 
-# v0.6-rc1. Our own system for another device: the setup is written and tried there, and taken from there. Its branch
-# becomes "main" when that version is out.
+# Our own system for another device: the setup is written and tried there, and taken from there, with the application its
+# page offers. Its branch becomes "main" when v0.6 is out.
 [setup]
 kind    = "files"
 url     = "https://github.com/m0s4ik/thinksmart-view-debian"
 address = "https://raw.githubusercontent.com/m0s4ik/thinksmart-view-debian/{version}/{path}"
 follow  = "v0.6"
-commit  = "e27d2860502f72646d8337553aed8ae35ddee162"
+commit  = "75f51b9f38cc30ff786dff079e5cb462bb092c1c"
 licence = "GPL-3.0-or-later"
 authors = "Andrea Mattera"
-use     = "the setup from a phone (docs/wifi-setup.md), with the patches of image/patches/setup"
+use     = "the setup from a phone and the application it offers (docs/wifi-setup.md), with the patches of image/patches/setup"
 
 [setup.files]
-"image/rootfs/usr/local/sbin/thinksmart-setup"                        = "db0f8b1a9a0b11d0cf86567e23fd023473005e07047069c9435f7edd0fe7af1c"
+"image/rootfs/usr/local/sbin/thinksmart-setup"                        = "bbbf6197e25a0cb959cb30bb8def3f454c2d6bd44bdee33745286edfe5d91f30"
 "image/rootfs/usr/local/sbin/thinksmart-setup-needed"                 = "3d171989f3566f3e95f3f9cc277c0d0a2ec692e4e7816b74f89efaefe0585a85"
-"image/rootfs/usr/local/sbin/thinksmart-setup-watch"                  = "44196a980af73f2526fa3c2b07a29ba300ee878aaba7c2501a65d0c17aa9c9e4"
-"image/rootfs/usr/local/sbin/thinksmart-app-install"                  = "22476c7d32f2332ba05f4897dec1a9f4414df28835e453b29f38604a572e242f"
-"image/rootfs/usr/local/share/thinksmart-setup/index.html"            = "59b62d7d71e8d1ad8ea87516233d711e9bc14f808a6356c8c888365848e35b46"
+"image/rootfs/usr/local/sbin/thinksmart-setup-watch"                  = "efb456b15801122995538a7f5c761a16d97c6219d822522f78076b3817277bb5"
+"image/rootfs/usr/local/sbin/thinksmart-app-install"                  = "96995e34a21fbb33185a08bca5a8a83c23720d3bc2ca1e68ca6115d5c3481bfd"
+"image/rootfs/usr/local/share/thinksmart-setup/index.html"            = "b26274a4a1bb909b2ee3bfc6d9a548a31b5374c3b14db262e396258799005011"
 "image/rootfs/etc/systemd/system/thinksmart-setup.service"            = "8dc0b0651bf0685aa5f2148e8fdae8408ad29dfa402b3fe130ccc7fbe0efa61a"
 "image/rootfs/etc/systemd/system/thinksmart-setup-boot.service"       = "33ce7a7f174e4b569478f24b1cfba28bc3f99de35ee2541cf644c4e7210c825b"
 "image/rootfs/etc/systemd/system/thinksmart-setup-watch.service"      = "784cd79f04ce490421d2c6e34e3733148b7ceed17d3a57f45da7a58f7e0b341b"
 "image/rootfs/etc/systemd/system/thinksmart-setup-watch.timer"        = "d2ae394cfa11c4e0826fafd590129e2dfca93728a6dcd3e5029c58dfca692b91"
-"image/rootfs/etc/systemd/system/thinksmart-app-install.service"      = "a3e2c72dcdb056cd118eeffd9819c5b0443563d777b8485c6502b5a4d62b7602"
+"image/rootfs/etc/systemd/system/thinksmart-app-install.service"      = "e5907dfb139b75bb632aa835b5c273bfe59f3f8d35b61b83a633bb3b451c0e0f"
 "image/rootfs/etc/NetworkManager/dnsmasq-shared.d/thinksmart-setup.conf" = "56b8b091644eba8e630758ffc03bcda89ec56cebf649466b6c1a643a1b959cae"
 "image/rootfs/etc/tmpfiles.d/thinksmart-app-install.conf"             = "a0cd5ff1fb1942818c0667b6417706911d1becb02daaca95fe844ac70df23f99"
+"image/rootfs/etc/thinksmart-setup/apps.d/home-companion.json"         = "45e9ca08480f81fbfec062eeb5ca478447f3c1fb07867a1b0958376d6bd1dbba"
+"image/rootfs/etc/thinksmart-setup/apps.d/home-companion.jpg"          = "388ee2635f95941da58e390a9e3c6e4f322fa71bd8660ea8bfde261208269ae3"

@@ -22,7 +22,7 @@ goes in a folder of `/data`, next to what is there, and the only partition writt
 ## Run it
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/m0s4ik/echo-show-debian/main/tools/install.sh | sh -s -- --release v0.1-rc1
+curl -fsSL https://raw.githubusercontent.com/m0s4ik/echo-show-debian/main/tools/install.sh | sh -s -- --release v0.1-rc2
 ```
 
 `--release` names a candidate; without it the script takes the latest release, and there is none yet. Options go after
@@ -41,7 +41,8 @@ you or by a cable, it is run again and goes on.
    deletes one. The boot image of each Debian is among the copies too, and next to it a file that says which one it is.
 5. **`boot`**, from fastboot, after the last question.
 
-Then the device starts, and its screen says how to go on: [what you do with the phone](wifi-setup.md#what-you-do).
+Then the device starts, and its screen says how to go on: [what you do with the phone](wifi-setup.md#what-you-do). After
+the Wi-Fi network and the login its page offers [Alfred](wifi-setup.md#the-application-it-offers), already ticked.
 
 The kernel in `boot` and the Debian in its folder have to be of the same build, or there is no Wi-Fi. When a new Debian
 takes the place of an earlier one they are not, from step 4 to the end of step 5, and the script says so. If it stops

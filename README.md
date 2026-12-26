@@ -9,7 +9,7 @@ under a voice assistant, a panel or a clock.
 
 ## State
 
-**v0.1-rc1: a first candidate, for who does not mind trying.** The system runs on a real Echo Show 5 since 25 December
+**v0.1-rc2: a candidate, for who does not mind trying.** The system runs on a real Echo Show 5 since 25 December
 2026, beside the one that was there ([first trial](docs/first-trial.md)): Wi-Fi, ssh, sound, screen, touch. Every image
 is also started in QEMU ([tests/qemu.sh](tests/qemu.sh)), on a kernel of the same source without the drivers of the
 hardware.
@@ -20,6 +20,7 @@ hardware.
 | Debian 13 with systemd 257 on that kernel, and a way out when it does not start | runs in QEMU |
 | Start on a real Echo Show 5, console over USB, Wi-Fi, ssh, watchdog | works |
 | Wi-Fi from a phone at the first start, screen with the code and the state | works in QEMU; on the device, not with a phone yet |
+| [Alfred](docs/wifi-setup.md#the-application-it-offers) installed from the same page | since v0.1-rc2, with home-companion 0.6.0-rc3 or later; works with made-up releases, not on the device yet |
 | Speaker, microphones, screen, touch, buttons | work ([what is still to be tried](docs/hardware.md)) |
 | Light sensor, Bluetooth, limits for the heat of the case | to do |
 | Graphics chip (Mali), and with it a web browser on the screen | no free driver for this kernel; programs draw with the processor |
@@ -68,17 +69,21 @@ The result is in `build/out/checkers/`. To start it without a device:
 On an Echo Show 5 (1st generation) that is **already unlocked** with amonet, beside what is on it:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/m0s4ik/echo-show-debian/main/tools/install.sh | sh -s -- --release v0.1-rc1
+curl -fsSL https://raw.githubusercontent.com/m0s4ik/echo-show-debian/main/tools/install.sh | sh -s -- --release v0.1-rc2
 ```
 
 It wants macOS or Linux, with Python 3.9 or later. It downloads the image, copies the partition `boot` to the computer,
 puts Debian in a folder of `/data`, asks once more and writes `boot`; `--restore` puts the old one back. What it needs,
 and every step by hand: [docs/install.md](docs/install.md).
 
+Then the device asks a phone for the rest: your Wi-Fi network, a login and, if you want it,
+**[home-companion](https://github.com/m0s4ik/home-companion)**, that is Alfred, our voice assistant and smart display for
+Home Assistant. It is the same page as on the ThinkSmart View ([docs/wifi-setup.md](docs/wifi-setup.md)).
+
 ## Read more
 
-How the device starts, and what must never be written on it: [docs/boot.md](docs/boot.md). How it gets a network and a
-login from a phone: [docs/wifi-setup.md](docs/wifi-setup.md). What is inside, and what works:
+How the device starts, and what must never be written on it: [docs/boot.md](docs/boot.md). How it gets a network, a
+login and Alfred from a phone: [docs/wifi-setup.md](docs/wifi-setup.md). What is inside, and what works:
 [docs/hardware.md](docs/hardware.md). What the screen shows, and how a program takes it:
 [docs/screen.md](docs/screen.md). Kernel options and patches: [docs/kernel.md](docs/kernel.md).
 

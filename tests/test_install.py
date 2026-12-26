@@ -830,6 +830,12 @@ class Refused(Case):
         with mock.patch.object(inst.shutil, "disk_usage", return_value=mock.Mock(free=1 << 20)):
             self.untouched(e.run(answers=["yes", ""]), "Make room")
 
+    def test_room_for_debian_and_not_for_alfred(self):
+        for size, said in (600 << 20, True), (3 << 30, False):
+            e = self.echo(OTHER, size=size)
+            self.assertEqual(e.run("--dry-run", answers=[]), 0, e.output)
+            self.assertEqual("Alfred may not" in e.output, said, e.output)
+
     def test_the_folder_of_another_device(self):
         e = self.echo(OTHER)
         self.assertEqual(e.run(answers=["yes", "n", "yes"]), 0, e.output)

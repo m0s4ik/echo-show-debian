@@ -9,5 +9,6 @@ FALLBACK_MINUTES=15
 # with a saved Wi-Fi network: the setup opens by itself after this many minutes without any network (the router was
 # replaced, the password changed), and closes when the network is back, if nobody has entered the code. 0 = never
 OFFLINE_MINUTES=10
-# applications of /etc/thinksmart-setup/apps.d whose box on the page starts ticked (ids, space separated)
-APPS_TICKED=""
+# applications of /etc/thinksmart-setup/apps.d whose box on the page starts ticked (ids, space separated); it
+# can be unticked there. Empty: none
+APPS_TICKED="home-companion"

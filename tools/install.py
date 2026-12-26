@@ -55,6 +55,7 @@ RELEASE_FILES = {"boot.img": "the kernel", "rootfs.tar.gz": "the system"}
 BY_NAME = "/dev/block/platform/bootdevice/by-name/"     # the partitions, as TWRP's own list calls them
 BOOT_SIZE = 16 << 20
 ROOM = 200 << 20                # what Debian needs in /data besides its files, to start for the first time
+ROOM_ALFRED = 950 << 20         # what the setup wants free before it installs Alfred (docs/wifi-setup.md)
 LINK_MAX = 100                  # TWRP's tar cuts the target of a longer link, without a word
 ENDED = "=ended="               # what the device says last, after a command line that went well
 MARK = ".echo-show-install"     # in a folder of /data that this script made: size and digest of its own boot image
@@ -919,6 +920,10 @@ def install(args, ask):
         say(f"    {3 if there else 2}. Debian goes in {paint(target, BOLD)}, {megabytes(files.size)}. The rest of "
             "/data is not touched")
     say("    Then, after another question, `boot` is written and Debian starts.")
+    left = data.free - (0 if done else files.size + ROOM)
+    if left < ROOM_ALFRED and not files.wifi:
+        note("warn", f"Debian has room, Alfred may not: it wants {megabytes(ROOM_ALFRED)}, and "
+             f"{megabytes(max(left, 0))} will be left in /data.")
     say(paint("  Until this says Done, leave the cables alone, unless it asks for them.", AMBER))
     if args.dry_run:
         say()
@@ -1016,7 +1021,8 @@ def install(args, ask):
             "QR code: join it with a phone.")
         say(f"    {paint('2', ACCENT, BOLD)}  The page opens by itself, or at {paint('http://10.42.0.1/', BOLD)}: type "
             "the six digits of the screen,")
-        say("       then choose your Wi-Fi network and how you log in. At the end it shows the `ssh` line.")
+        say("       then choose your Wi-Fi network, how you log in, and whether you want Alfred.")
+        say("       At the end it shows the `ssh` line.")
     say()
     explain("If the screen shows none of this: a start that fails ends in fastboot by itself, after 2 minutes or 15.")
     explain("docs/install.md says what to look at. To go back to the system there was before:")

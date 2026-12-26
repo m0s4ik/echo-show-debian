@@ -1,11 +1,13 @@
 # Setup from a phone
 
 A device without a Wi-Fi network opens one of its own, with a page that asks for the network to join, for somebody who
-can log in, and for a name and a time zone. So one image is good for everybody, and holds nothing of a person.
+can log in, and for a name and a time zone; and offers Alfred, the application. So one image is good for everybody, and
+holds nothing of a person.
 
 > **State**: tried from beginning to end in QEMU, with simulated radios for the device, a router and a phone
 > ([tests/in-guest-setup.py](../tests/in-guest-setup.py)). On the device: the network it opens, the code on the screen,
-> opening by itself when the Wi-Fi goes away and closing when it is back. Not yet with a real phone.
+> opening by itself when the Wi-Fi goes away and closing when it is back. Not yet with a real phone. The application:
+> with made-up releases and in a container, not on the device.
 
 ## When it opens and closes
 
@@ -29,8 +31,8 @@ nothing is done, if a network is saved and somebody can log in. If not it stays 
 3. Choose your network and type its password. It is tried at once, and saved when it works.
 4. Choose a user name, and how that user logs in: a password, the SSH keys of a GitHub account, or a key pasted there.
    When somebody can log in already, this can be left as it is.
-5. Under "details", change the name of the device and the time zone if you want. At the end the page shows the `ssh`
-   line.
+5. Leave [Alfred](#the-application-it-offers) ticked, or untick it. Under "advanced" you can ask for a release candidate
+   of it, and under "details" change the name of the device and the time zone. At the end the page shows the `ssh` line.
 
 ## What it changes
 
@@ -41,6 +43,7 @@ nothing is done, if a network is saved and somebody can log in. If not it stays 
 | Its password | **ssh then takes passwords**, of every user but root: `/etc/ssh/sshd_config.d/10-thinksmart-setup.conf`. Delete it, then `sudo systemctl reload ssh`, to go back to keys only |
 | Its keys | `~/.ssh/authorized_keys` |
 | Name, time zone | `/etc/hostname`, `/etc/hosts`, `/etc/localtime` |
+| The application, if ticked | what its installer does: for home-companion [its own page](https://github.com/m0s4ik/home-companion) says it |
 
 After it has closed no port of it is open, and a timer looks once a minute whether the device still has a network.
 NetworkManager leaves the forwarding of the kernel on until the next start; the firewall lets nothing through.
@@ -67,16 +70,42 @@ In `/etc/default/thinksmart-setup`: `FALLBACK_MINUTES`, the fifteen above; `OFFL
 ## Where it comes from
 
 From [thinksmart-view-debian](https://github.com/m0s4ik/thinksmart-view-debian), our system for another device: the
-build downloads it at the version in [upstream.lock](../upstream.lock), and programs and services keep the names they
-have there. [Its own page](https://github.com/m0s4ik/thinksmart-view-debian/blob/v0.6-rc1/docs/wifi-setup.md) says how it
-works inside, and what `state.json` holds. Our changes are in [image/patches/setup](../image/patches/setup), each with
-its reason: the names, the access point, which the driver of this chip makes with a command of its own, and what did not
-work here.
+build downloads it, with the description of the application, at the version in [upstream.lock](../upstream.lock), and
+programs and services keep the names they have there.
+[Its own page](https://github.com/m0s4ik/thinksmart-view-debian/blob/v0.6/docs/wifi-setup.md) says how it works
+inside, and what `state.json` holds. Our changes are in [image/patches/setup](../image/patches/setup), each with its
+reason: the names, the access point, which the driver of this chip makes with a command of its own, the USB port, and the
+room on a small disk.
 
-## Offering an application
+## The application it offers
 
-The page can install applications too, each with a box to tick. There is none yet. One is a file of root,
-`/etc/thinksmart-setup/apps.d/ID.json`:
+The page offers **Alfred** ([home-companion](https://github.com/m0s4ik/home-companion)), a voice assistant and smart
+display for Home Assistant, as it does on the ThinkSmart View. The box starts ticked; untick it for the system alone,
+which needs no application. On a device that has a saved network and a login already, it does not start ticked. It is
+installed in the last step, with its progress on the page and on the screen, and has the screen when the setup closes.
+
+- **It is the latest stable release.** With the box under "advanced" it is the newest release candidate, a version still
+  being tested, if that is newer than the stable release; if not, the stable one. The page says which version, and how
+  large, when GitHub answers.
+- **It must know this device.** home-companion does from 0.6.0-rc3. The stable release is still 0.5.0, for the
+  ThinkSmart View alone: here its installer stops before it changes anything ("mesa-freedreno is not installed"). So
+  until 0.6.0 is out, tick "also offer release candidates" under "advanced"; after a failure "change it" goes back to
+  the boxes, and "finish without it" ends the setup.
+- **It wants room**: seven times its download, which is some 950 MB. The device looks before it downloads, and says
+  how much is free if that is not enough.
+
+If it fails the reason is on the page, with "retry", "finish without it" and "change it". Later, and without the page:
+
+```sh
+sudo thinksmart-app-install install home-companion                  # the latest stable release
+sudo thinksmart-app-install install home-companion --prerelease     # a newer candidate, if there is one
+```
+
+What its installer has written is in `/var/log/thinksmart-app-install-home-companion.log`.
+
+### Another one
+
+An application is a file of root, `/etc/thinksmart-setup/apps.d/ID.json`, and more than one can be there:
 
 ```json
 {
@@ -91,7 +120,7 @@ The page can install applications too, each with a box to tick. There is none ye
 }
 ```
 
-The device takes the latest release of `repo` from GitHub, checks the file named like `asset` with the checksums in
-`sums`, from the same release, unpacks it, which must give one folder, and runs `run` in there **as root**: offer only
-what you would install yourself. `installed` is a file that is there when the application is. The boxes of the IDs in
-`APPS_TICKED` start ticked. The same without the page: `sudo thinksmart-app-install install ID`.
+The device takes the release of `repo` from GitHub, checks the file named like `asset` with the checksums in `sums`, from
+the same release, unpacks it, which must give one folder, and runs `run` in there **as root**: offer only what you would
+install yourself. `installed` is a file that is there when the application is. The boxes of the IDs in `APPS_TICKED`
+start ticked; the one under "advanced" is for all of them. Delete a file, and the page does not offer that application.

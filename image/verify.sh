@@ -25,6 +25,7 @@ for unit in NetworkManager.service avahi-daemon.service echoshow-{hostname,scree
     check "enabled: $unit" enabled "$unit" enabled
 done
 check "left off: systemd-networkd.service" enabled systemd-networkd.service disabled
+check "nothing waits for every network: NetworkManager-wait-online.service" enabled NetworkManager-wait-online.service masked
 check "a line of fstab that does not mount does not stop the start" sh -c '[ -s "$1" ] && ! grep ^OnFailure= "$1"' sh "$R/etc/systemd/system/local-fs.target"
 check "units of this image are well formed, and what it adds to others" \
     systemd-analyze --root="$R" --recursive-errors=no --man=no verify \
@@ -32,7 +33,11 @@ check "units of this image are well formed, and what it adds to others" \
     serial-getty@ttyGS0.service sshd-keygen.service nftables.service
 check "setup from a phone: its chain in the firewall" grep -qE '^\s*jump setup ' "$R/etc/nftables.conf"
 check "an application can open its ports" grep -qE '^\s*include "/etc/nftables\.d/\*\.nft"' "$R/etc/nftables.conf"
-check "setup from a phone: no application in the image" missing "$R/etc/thinksmart-setup/apps.d/*"
+# as the installer reads its file: one with a mistake would only be left out
+check "setup from a phone: the application it offers" sh -c 'offered=$(chroot "$1" /usr/local/sbin/thinksmart-app-install list) && echo "$offered" &&
+    [ "$(echo "$offered" | cut -f 1,2 | tr "\t" :)" = "home-companion:not installed" ] && ls "$1/etc/thinksmart-setup/apps.d/home-companion.jpg"' sh "$R"
+check "its box starts ticked" grep -qx 'APPS_TICKED="home-companion"' "$R/etc/default/thinksmart-setup"
+check "and it is installed only when the setup asks" enabled thinksmart-app-install.service static
 check "setup from a phone: what it needs" chroot "$R" sh -c 'for p in dnsmasq qrencode iw nft nmcli hostnamectl useradd chpasswd sudo; do command -v $p || exit 1; done; python3 -I /usr/local/sbin/thinksmart-setup render --state waiting --plain'
 check "the screen: what it is drawn with" chroot "$R" sh -c 'cd /usr/share/fonts/truetype/dejavu &&
     ls DejaVuSansMono.ttf DejaVuSansMono-Bold.ttf && python3 -IBc "import PIL.Image, PIL._imagingft"'

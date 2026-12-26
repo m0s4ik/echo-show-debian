@@ -3,7 +3,8 @@
 # SPDX-FileCopyrightText: 2026 Andrea Mattera
 """The setup from a phone (docs/wifi-setup.md), tried from the phone's side, with three simulated radios: the first is
 the device's; the second is the router of a home and the third a phone, each in a network of its own, so that all that
-goes between them goes over the air. The driver of the board is not in this: it needs its chip.
+goes between them goes over the air. The driver of the board is not in this: it needs its chip. Nor is GitHub: this
+machine is given one of its own, with made-up releases of the application.
 
 tests/qemu.sh sends it, after the files in /tmp/wifi:
   in-guest-setup.py first     an image without any network, and nobody who can log in: the setup is open by itself. The
@@ -11,15 +12,21 @@ tests/qemu.sh sends it, after the files in /tmp/wifi:
   in-guest-setup.py second    the same after a restart: opened by hand, and by itself when the network stays away. The
                               machine is then good for no other check
 """
+import hashlib
 import http.client
+import http.server
+import io
 import json
 import os
 import re
 import shutil
 import socket
+import ssl
 import stat
 import subprocess
 import sys
+import tarfile
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -37,6 +44,8 @@ STATE = Path("/run/thinksmart-setup/state.json")
 UNFINISHED = Path("/var/lib/thinksmart-setup/unfinished")      # nobody can log in yet
 IDENTITY = Path("/root/.identity")                              # of tests/in-guest.sh
 AP_HELPER = Path("/usr/local/sbin/echoshow-wifi-ap")
+APP, GITHUB = "home-companion", "api.github.com"
+APP_VERSION = Path("/opt/home-companion/VERSION")               # there once it is installed
 failed = False
 
 
@@ -216,6 +225,70 @@ def reaches(there, port):
         return False
 
 
+# --- GitHub -----------------------------------------------------------------------------------------------------------
+
+class GitHub:
+    """A stable release of the application, too large for any device, and a newer candidate, which only says that it has
+    been here. Asked as the real one is: by name, over TLS."""
+
+    def __init__(self):
+        self.asked, self.answers = [], {}
+        releases = [self.release("v1.1-rc1", "2026-12-20", self.bundle("v1.1-rc1")),
+                    self.release("v1.0", "2026-12-10", b"", 10 ** 12)]
+        where = f"/repos/m0s4ik/{APP}/releases"
+        self.answers[where + "?per_page=30"] = json.dumps(releases).encode()
+        self.answers[where + "/latest"] = json.dumps(releases[1]).encode()
+        key, certificate = FILES / "github.key", FILES / "github.pem"
+        run("openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2", "-subj", f"/CN={GITHUB}",
+            "-addext", f"subjectAltName=DNS:{GITHUB}", "-addext", "keyUsage=critical,digitalSignature,keyCertSign",
+            "-keyout", str(key), "-out", str(certificate))
+        name = run("openssl", "x509", "-noout", "-hash", "-in", str(certificate))
+        shutil.copy(certificate, f"/etc/ssl/certs/{name}.0")
+        with open("/etc/hosts", "a", encoding="ascii") as hosts:
+            hosts.write(f"127.0.0.1\t{GITHUB}\n")
+        github = self
+
+        class Answer(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                github.asked.append(self.path)
+                body = github.answers.get(self.path)
+                self.send_response(404 if body is None else 200)
+                self.send_header("Content-Length", str(len(body or b"")))
+                self.end_headers()
+                self.wfile.write(body or b"")
+
+            def log_message(self, *_):
+                pass
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 443), Answer)
+        tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        tls.load_cert_chain(certificate, key)
+        server.socket = tls.wrap_socket(server.socket, server_side=True)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+
+    def release(self, version, day, bundle, size=0):
+        """As the API tells it."""
+        name = f"{APP}-{version[1:]}-arm64.tar.gz"
+        files = {name: bundle, "SHA256SUMS": f"{hashlib.sha256(bundle).hexdigest()}  {name}\n".encode()}
+        self.answers |= {f"/{version}/{file}": body for file, body in files.items()}
+        return {"tag_name": version, "draft": False, "prerelease": "-rc" in version, "published_at": f"{day}T10:00:00Z",
+                "assets": [{"name": file, "size": size or len(body), "browser_download_url":
+                            f"https://{GITHUB}/{version}/{file}"} for file, body in files.items()]}
+
+    @staticmethod
+    def bundle(version):
+        packed = io.BytesIO()
+        with tarfile.open(fileobj=packed, mode="w:gz") as tar:
+            for name, text in ("VERSION", version), ("install.sh", f"""#!/bin/sh -e
+[ "$1" = --yes ]
+echo "==> Installing"
+install -D -m 0644 VERSION {APP_VERSION}
+"""):
+                file = tarfile.TarInfo(f"{APP}-{version[1:]}-arm64/{name}")
+                file.size, file.mode = len(text), 0o755
+                tar.addfile(file, io.BytesIO(text.encode()))
+        return packed.getvalue()
+
+
 # --- the phone --------------------------------------------------------------------------------------------------------
 
 DHCP = """#!/bin/sh
@@ -258,7 +331,7 @@ class Phone:
                     "Cookie": self.cookie, "Content-Type": "application/json",
                     **{name.replace("_", "-"): value for name, value in headers.items()}})
                 answer = connection.getresponse()
-                return answer.status, answer.headers, answer.read().decode()
+                return answer.status, answer.headers, answer.read().decode(errors="replace")
             finally:
                 connection.close()
         return self.threads.submit(work).result()
@@ -387,6 +460,7 @@ def login_and_name(phone):
     """The last steps. What is chosen here has to be there after the restart too: in-guest.sh looks."""
     expect(400, phone.post("login", skip=True)[0], "going on without a login")
     expect((200, ""), phone.post("login", **LOGIN), "login")
+    expect([(APP, True)], [(app["id"], app["ticked"]) for app in phone.get()["apps"]], "its box, at the installation")
     expect({ZONE, OLD_ZONE}, {ZONE, OLD_ZONE} & set(phone.get("/api/timezones")), "in the list of time zones")
     wait("in-guest.sh, which wants the first name", 60, IDENTITY.exists)
     expect((200, ""), phone.post("finish", hostname=NAME, timezone=ZONE, apps=[]), "finish")
@@ -479,8 +553,7 @@ def by_hand():
 
 
 def another_home(phone, router):
-    """The network that is there can stay; but then not. The login too; but then it is made again, as after a start in
-    which the power went right in the middle: of it there is the account, without a home and without sudo."""
+    """The network that is there can stay; but then not."""
     phone.join()
     the_code(phone)
     again_waits()
@@ -488,21 +561,49 @@ def another_home(phone, router):
         expect((200, ""), phone.post(action), action)
     router.off()
     router.on(NEW_HOME)
-    seconds = right_password(phone, NEW_HOME)
+    return right_password(phone, NEW_HOME)
+
+
+def offered(phone):
+    """What the page has to say about the application. The device is in use: its box does not start ticked."""
+    expect((200, ""), phone.post("login", skip=True), "going on without a login")
+    told = wait("the releases", 60, lambda: "prerelease" in (app := phone.get()["apps"][0]) and app)
+    expect((APP, False, False), (told["id"], told["installed"], told["ticked"]), "the application")
+    expect(("v1.0", "v1.1-rc1"), (told["version"], told["prerelease"]["version"]), "the stable one, the candidate")
+    status, headers, _ = phone.ask("GET", f"/icons/{APP}")
+    expect((200, "image/jpeg"), (status, headers["Content-Type"]), "its picture")
+    expect((200, ""), phone.post("back"), "back")
+
+
+def login_and_candidate(phone, github):
+    """The login could stay too; but it is made again, as after a start in which the power went right in the middle: of
+    it there is the account, without a home and without sudo. And the application, with the box under "advanced"."""
     home, key = Path(f"/home/{USER}"), FILES / "key"
     shutil.rmtree(home)
     Path(f"/etc/sudoers.d/010_{USER}-nopasswd").unlink()
     run("usermod", "-p", "!", USER)                         # as useradd leaves it: the password comes last
     run("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(key))
     key = key.with_suffix(".pub").read_text(encoding="ascii").strip()
-    for action, body in ("login", {"skip": True}), ("back", {}), \
-            ("login", {"username": USER, "how": "key", "ssh_key": key}), ("finish", {}):
+    for action, body in ("login", {"username": USER, "how": "key", "ssh_key": key}), \
+            ("finish", {"apps": [APP], "prerelease": True}):
         expect((200, ""), phone.post(action, **body), action)
-    wait("the last step", 30, lambda: state() == "ready")
+    wait("the last step", 60, lambda: state() in ("ready", "failed"))
+    expect("ready", state(), str(state("checklist")))
     expect("root", run("runuser", "-u", USER, "--", "sudo", "-n", "id", "-un"), f"sudo of {USER}")
     keys = home / ".ssh/authorized_keys"
     expect((USER, USER, key), (home.owner(), keys.owner(), keys.read_text(encoding="ascii").strip()), "home and key")
-    return seconds
+    expect("v1.1-rc1", APP_VERSION.read_text(encoding="ascii"), "installed")
+    expect(f"{APP} 1.1-rc1", state("checklist")[-1]["text"], "on the screen")
+    expect([], [path for path in github.asked if path.startswith("/v1.0/")], "asked for of the stable release")
+
+
+def no_room(github):
+    """By hand, the stable release: it says so before the download, and what is installed stays."""
+    said = run("thinksmart-app-install", "install", APP, check=False)
+    if "not enough space: " not in said or any(path.startswith("/v1.0/") for path in github.asked):
+        raise Failed(said)
+    expect("v1.1-rc1", APP_VERSION.read_text(encoding="ascii"), "installed")
+    return said.splitlines()[-1].partition("space: ")[2]
 
 
 def rules_loaded_again(phone):
@@ -657,8 +758,12 @@ def main(boot):
         check("closed, nothing left", is_closed)
     else:
         check("the saved network is joined", wifi, True)
+        github = GitHub()
         check("opened by hand, and the device stays on its network", by_hand)
         check("another network in its place, WPA3 only", another_home, phone, router)
+        check("it offers the application, the stable release and a newer candidate", offered, phone)
+        check("another login, and the candidate installed", login_and_candidate, phone, github)
+        check("no room for the application, and no download", no_room, github)
         check("the firewall loaded again, and the phone reaches no more than before", rules_loaded_again, phone)
         check("killed, nothing left", killed, router)
         check("open by itself after ten minutes without the network", network_away)

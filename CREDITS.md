@@ -12,7 +12,7 @@ Who made what this system is built from, under which licence, and how we use it.
 | Bluetooth driver of the MT7668 | MediaTek, Amazon; kept by [amazon-oss](https://github.com/amazon-oss/android_kernel_amazon_mt76x8-bt) | GPL-2.0-only | compiled as a module |
 | Six kernel patches (next table) | [TECHO5](https://github.com/HuskerMinion/techo5), by HuskerMinion and contributors | GPL-2.0-only, as the kernel | applied unchanged |
 | The rules of each country for Wi-Fi | [wireless-regdb](https://git.kernel.org/pub/scm/linux/kernel/git/wens/wireless-regdb.git) | ISC | one file, compiled into the kernel |
-| The setup from a phone | [thinksmart-view-debian](https://github.com/m0s4ik/thinksmart-view-debian), by Andrea Mattera; the idea, an open network with a code on the screen, comes from [casdr/thinksmart-view-kiosk](https://github.com/casdr/thinksmart-view-kiosk) | GPL-3.0-or-later | goes in the image with the patches of `image/patches/setup` |
+| The setup from a phone, with the application it offers | [thinksmart-view-debian](https://github.com/m0s4ik/thinksmart-view-debian), by Andrea Mattera; the idea, an open network with a code on the screen, comes from [casdr/thinksmart-view-kiosk](https://github.com/casdr/thinksmart-view-kiosk) | GPL-3.0-or-later | goes in the image with the patches of `image/patches/setup` |
 | Debian 13 | [Debian](https://www.debian.org) | each package its own | installed unmodified, from Debian's servers |
 
 | Patch | What it fixes |

@@ -137,11 +137,12 @@ while read -r mode path; do install -D -m "$mode" "/setup/${path##*/}" "/work/se
 0644 etc/systemd/system/thinksmart-app-install.service
 0644 etc/NetworkManager/dnsmasq-shared.d/thinksmart-setup.conf
 0644 etc/tmpfiles.d/thinksmart-app-install.conf
+0644 etc/thinksmart-setup/apps.d/home-companion.json
+0644 etc/thinksmart-setup/apps.d/home-companion.jpg
 FILES
 [ "$(find /work/setup -type f | wc -l)" = "$(find /setup -type f | wc -l)" ] || { echo "upstream.lock has files of the setup that this script does not install" >&2; exit 1; }
 for p in /repo/image/patches/setup/*.patch; do (cd /work/setup && git apply -p3 --whitespace=error "$p"); done
 cp -R --no-preserve=ownership,timestamps /work/setup/. "$R/"
-mkdir -p "$R/etc/thinksmart-setup/apps.d"        # an application the page can offer is a file here
 
 step "settings"
 # The disk is Android's: no file system is mounted because of what its partition table says.
@@ -189,6 +190,10 @@ step "services"
 systemctl --root="$R" preset-all 2>&1 | grep -v '^\(Created\|Removed\|Unit .* is masked\)' || true
 # It would ask for a language and a root password on the console of a device without a keyboard.
 systemctl --root="$R" -q mask systemd-firstboot.service
+# NetworkManager.service brings it along (Also=), whatever the list says, and at the first boot once more: so masked. It
+# waits up to a minute for every network the device could have, and then fails; an application asked for on the setup's
+# page would start only after that, when the device has long been online.
+systemctl --root="$R" -q mask NetworkManager-wait-online.service
 in_root depmod "$RELEASE"
 
 step "what this image is"
