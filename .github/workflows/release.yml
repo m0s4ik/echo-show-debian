@@ -24,6 +24,10 @@ permissions:
 concurrency:
   group: release        # one at a time, and the one that is running is never cut off
 
+defaults:
+  run:
+    shell: bash         # with this name, and not by default, a command that fails inside a pipe stops the step
+
 jobs:
   version:
     name: Version and commit
@@ -42,6 +46,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ inputs.version || github.ref_name }}
           COMMIT: ${{ inputs.commit || github.sha }}
+          MAIN: ${{ github.event.repository.default_branch }}
         run: |
           [[ $VERSION =~ ^v[0-9]+(\.[0-9]+)+(-rc[0-9]+)?$ ]] || { echo "::error::not a version: $VERSION"; exit 1; }
           commit=$(git rev-parse --verify --end-of-options "$COMMIT^{commit}")
@@ -57,6 +62,12 @@ jobs:
             404) ;;
             *) echo "::error::GitHub does not say whether $VERSION is published ($status)"; exit 1 ;;
           esac
+          # The token of a workflow may not name, in a release, a commit whose workflows are not those of the branches now;
+          # a tag that is there already is enough. Better said here than after the build
+          if [ $published = no ] && [ -z "$tagged" ] && [ -z "$(git branch -r --points-at "$commit")" ] &&
+              ! git diff --quiet "$commit" "origin/$MAIN" -- .github/workflows; then
+            echo "::error::the workflows of $commit are not those of $MAIN any more: push the tag $VERSION on that commit instead"; exit 1
+          fi
           printf '%s\n' "version=$VERSION" "commit=$commit" "published=$published" | tee -a "$GITHUB_OUTPUT"
 
   build:
@@ -102,11 +113,18 @@ jobs:
           [ -z "$there" ] || { echo "::error::there is already a release $VERSION: $there"; exit 1; }
           options=()
           [[ $VERSION != *-rc* ]] || options+=(--prerelease)
-          gh release create "$VERSION" --draft --target "$COMMIT" --title "$VERSION" --notes-file notes.md "${options[@]}" release/*
+          # the commit of the tag, when there is one: of an annotated tag it is on the second line
+          tagged=$(git ls-remote origin "refs/tags/$VERSION" "refs/tags/$VERSION^{}" | tail -n 1 | cut -f 1)
+          case $tagged in
+            "") options+=(--target "$COMMIT") ;;
+            "$COMMIT") options+=(--verify-tag) ;;
+            *) echo "::error::$VERSION has become the tag of another commit, $tagged"; exit 1 ;;
+          esac
+          gh release create "$VERSION" --draft --title "$VERSION" --notes-file notes.md "${options[@]}" release/*
       - name: What GitHub received is what was built
         run: |
           gh api --paginate "repos/$GITHUB_REPOSITORY/releases" \
               --jq ".[] | select(.draft and .tag_name == \"$VERSION\") | .assets[] | \"\(.digest | ltrimstr(\"sha256:\"))  \(.name)\"" | sort > received
           (cd release && sha256sum -- *) | sort | diff - received
-          gh release view "$VERSION" --json url,isDraft,isPrerelease,targetCommitish,assets \
-              --jq '"### Draft of \(.url)", "", "commit \(.targetCommitish), prerelease: \(.isPrerelease)", "", (.assets[] | "- \(.name): \(.size) bytes")' >> "$GITHUB_STEP_SUMMARY"
+          gh release view "$VERSION" --json url,isPrerelease,assets \
+              --jq '"### Draft: \(.url)", "", "'"commit $COMMIT"', prerelease: \(.isPrerelease)", "", (.assets[] | "- \(.name): \(.size) bytes")' >> "$GITHUB_STEP_SUMMARY"

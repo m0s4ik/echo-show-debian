@@ -69,7 +69,8 @@ GitHub builds it, from the sources of one commit, and tries it; **a person publi
 1. The commit is on `main`, and its CI is green.
 2. Push its tag, `v0.2` or `v0.2-rc1`: `git tag -a v0.2 -m v0.2 && git push origin v0.2`. Or, for a tag that is made only
    when the draft is published: `gh workflow run release.yml -f version=v0.2 -f commit=COMMIT` (without `commit`, the last
-   one of `main`). Pushing a tag is for the owner to ask for.
+   one of `main`). By hand it takes only a commit with the workflows that `main` has now: GitHub lets no workflow name another
+   one in a release, and the tag is the way for that. Pushing a tag is for the owner to ask for.
 3. `release.yml` calls `ci.yml`, which does what it does on every push (scripts, private data, `test_install.py`,
    `test_screen.py`, kernels, image, `rescue.py`, `qemu.sh` in both ways), then builds the image of the release, with
    `image/release.env`, and tries that one too. `tools/release.sh` puts its files together with the source of the kernel,
