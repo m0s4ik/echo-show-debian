@@ -510,15 +510,20 @@ def light():
 
 def idle():
     """Twenty seconds in which nothing happens. It should sleep through them; twice is for an address that is renewed.
+    One change of the network just before or meanwhile is a question to the system, which wakes it ten times and more:
+    then the next twenty seconds have to be quiet. What wakes it again and again does not pass.
     The memory is what it uses here, 13 MB, and a quarter more: an application needs the rest."""
     def spent():
         status, times = read(f"/proc/{pid()}/status"), read(f"/proc/{pid()}/stat").split()[13:17]
         return int(re.search(r"\nvoluntary_ctxt_switches:\s+(\d+)", status)[1]), sum(map(int, times)) * 10
     if why := lit(0, DARK_AFTER + 5):
         return why
-    before = spent()
-    time.sleep(20)
-    times, used = (now - then for now, then in zip(spent(), before))
+    for _ in range(2):
+        before = spent()
+        time.sleep(20)
+        times, used = (now - then for now, then in zip(spent(), before))
+        if times <= 2 and used <= 10:
+            break
     return "" if times <= 2 and used <= 10 and memory() < 16000 else f"woken {times} times, {used} ms, {memory()} kB"
 
 
