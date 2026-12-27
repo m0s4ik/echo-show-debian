@@ -1,15 +1,18 @@
 #!/bin/bash
 # SPDX-License-Identifier: GPL-3.0-or-later
 # SPDX-FileCopyrightText: 2026 Andrea Mattera
-# The notes a draft starts with: what is true of every release, and the commits since the one before. What the commits mean
-# for who uses it, and what was tried on a device, is written by a person before publishing.
+# The notes a draft starts with: what is true of every release, and the commits since the one before (for a version that is
+# not a candidate, the last one that was not either). What the commits mean for who uses it, and what was tried on a device,
+# is written by a person before publishing.
 # Usage: .github/scripts/release-notes.sh VERSION DIR RUN   (DIR: the files of the release; RUN: the page of the workflow)
 set -euo pipefail
 VERSION=$1 DIR=$2 RUN=$3
 REPO=https://github.com/m0s4ik/echo-show-debian
 here=$REPO/blob/$VERSION
 archive=$(cd "$DIR" && ls linux-*-source.tar.xz)
-before=$(git describe --tags --abbrev=0 --match 'v[0-9]*' --exclude "$VERSION" HEAD 2> /dev/null || true)
+skip=(--exclude "$VERSION")
+[[ $VERSION == *-rc* ]] || skip+=(--exclude '*-rc*')
+before=$(git describe --tags --abbrev=0 --match 'v[0-9]*' "${skip[@]}" HEAD 2> /dev/null || true)
 
 cat <<NOTES
 <!-- A draft made by GitHub, which nobody has read yet. Before publishing: say what is new for who uses it, and what was
