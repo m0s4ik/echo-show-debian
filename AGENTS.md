@@ -73,7 +73,7 @@ GitHub builds it, from the sources of one commit, and tries it; **a person publi
 3. `release.yml` calls `ci.yml`, which does what it does on every push (scripts, private data, `test_install.py`,
    `test_screen.py`, kernels, image, `rescue.py`, `qemu.sh` in both ways), then builds the image of the release, with
    `image/release.env`, and tries that one too. `tools/release.sh` puts its files together with the source of the kernel,
-   and checks them: checksums, `check-boot.py`, the installer's own look at them. About half an hour.
+   and checks them: checksums, `check-boot.py`, the installer's own look at them. Half an hour, forty minutes at most so far.
 4. The result is a **draft**, a prerelease when the version has `-rc`, with the seven files and notes to start from. If a
    draft or a release of that version is there already, the last job stops and touches nothing: delete the draft, then
    "Re-run failed jobs".

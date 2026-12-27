@@ -4,6 +4,7 @@
 # It starts with the push of a tag v*, or by hand with a version, and then the tag is made when the draft is published.
 # It never publishes: that is a person's, who first reads the notes (AGENTS.md, "A release").
 name: Release
+run-name: Release ${{ inputs.version || github.ref_name }}
 
 on:
   push:
@@ -35,7 +36,8 @@ jobs:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
-      - id: which
+      - name: Is it a version, of this commit, still to be published
+        id: which
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ inputs.version || github.ref_name }}
@@ -91,7 +93,7 @@ jobs:
       - name: The files are those that were built
         run: ./tools/release.sh check "$VERSION" release
       - name: Notes, to be read and completed by a person
-        run: .github/scripts/release-notes.sh "$VERSION" release "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" | tee notes.md
+        run: .github/scripts/release-notes.sh "$VERSION" release "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" > notes.md
       - name: Draft
         run: |
           # A draft that is there may have notes that somebody wrote: it is not replaced. Once it is deleted, "Re-run failed
