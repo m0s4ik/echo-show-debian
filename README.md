@@ -82,6 +82,9 @@ The result is in `build/out/checkers/`. To start it without a device:
 ./tests/qemu.sh checkers
 ```
 
+The releases are built and tried by GitHub, from the commit of their tag
+([release.yml](.github/workflows/release.yml)), as [AGENTS.md](AGENTS.md#a-release) says.
+
 ## Install it
 
 On an Echo Show 5 (1st generation) that is **already unlocked** with amonet, beside what is on it. The unlock is not

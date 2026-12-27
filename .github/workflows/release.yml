@@ -1,0 +1,110 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-FileCopyrightText: 2026 Andrea Mattera
+# A release, up to its draft: everything built from the sources of one commit, tried, and put in a draft with its files.
+# It starts with the push of a tag v*, or by hand with a version, and then the tag is made when the draft is published.
+# It never publishes: that is a person's, who first reads the notes (AGENTS.md, "A release").
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: The version, as v0.2 or v0.2-rc1
+        required: true
+      commit:
+        description: The commit to build (empty, the last one of the branch chosen above)
+        required: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release        # one at a time, and the one that is running is never cut off
+
+jobs:
+  version:
+    name: Version and commit
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.which.outputs.version }}
+      commit: ${{ steps.which.outputs.commit }}
+      published: ${{ steps.which.outputs.published }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - id: which
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version || github.ref_name }}
+          COMMIT: ${{ inputs.commit || github.sha }}
+        run: |
+          [[ $VERSION =~ ^v[0-9]+(\.[0-9]+)+(-rc[0-9]+)?$ ]] || { echo "::error::not a version: $VERSION"; exit 1; }
+          commit=$(git rev-parse --verify --end-of-options "$COMMIT^{commit}")
+          if tagged=$(git rev-parse -q --verify "refs/tags/$VERSION^{commit}") && [ "$tagged" != "$commit" ]; then
+            echo "::error::$VERSION is already the tag of another commit, $tagged"; exit 1
+          fi
+          # Publishing the draft of a version given by hand makes its tag, and the tag starts this again: nothing to do then
+          published=no
+          status=$(curl -sS --retry 5 -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $GH_TOKEN" \
+              "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/releases/tags/$VERSION")
+          case $status in
+            200) published=yes; echo "::notice::$VERSION is published already: nothing to build" ;;
+            404) ;;
+            *) echo "::error::GitHub does not say whether $VERSION is published ($status)"; exit 1 ;;
+          esac
+          printf '%s\n' "version=$VERSION" "commit=$commit" "published=$published" | tee -a "$GITHUB_OUTPUT"
+
+  build:
+    name: Build and try
+    needs: version
+    if: needs.version.outputs.published == 'no'
+    uses: ./.github/workflows/ci.yml
+    with:
+      version: ${{ needs.version.outputs.version }}
+      commit: ${{ needs.version.outputs.commit }}
+    secrets:
+      PRIVATE_PATTERNS: ${{ secrets.PRIVATE_PATTERNS }}
+
+  draft:
+    name: Draft
+    needs: [version, build]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write       # to make the draft, and for nothing else
+    env:
+      GH_TOKEN: ${{ github.token }}
+      VERSION: ${{ needs.version.outputs.version }}
+      COMMIT: ${{ needs.version.outputs.commit }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.version.outputs.commit }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: release
+          path: release
+      - name: The files are those that were built
+        run: ./tools/release.sh check "$VERSION" release
+      - name: Notes, to be read and completed by a person
+        run: .github/scripts/release-notes.sh "$VERSION" release "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" | tee notes.md
+      - name: Draft
+        run: |
+          # A draft that is there may have notes that somebody wrote: it is not replaced. Once it is deleted, "Re-run failed
+          # jobs" makes the new one, from the files built here.
+          there=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" --jq ".[] | select(.tag_name == \"$VERSION\") | .html_url")
+          [ -z "$there" ] || { echo "::error::there is already a release $VERSION: $there"; exit 1; }
+          options=()
+          [[ $VERSION != *-rc* ]] || options+=(--prerelease)
+          gh release create "$VERSION" --draft --target "$COMMIT" --title "$VERSION" --notes-file notes.md "${options[@]}" release/*
+      - name: What GitHub received is what was built
+        run: |
+          gh api --paginate "repos/$GITHUB_REPOSITORY/releases" \
+              --jq ".[] | select(.draft and .tag_name == \"$VERSION\") | .assets[] | \"\(.digest | ltrimstr(\"sha256:\"))  \(.name)\"" | sort > received
+          (cd release && sha256sum -- *) | sort | diff - received
+          gh release view "$VERSION" --json url,isDraft,isPrerelease,targetCommitish,assets \
+              --jq '"### Draft of \(.url)", "", "commit \(.targetCommitish), prerelease: \(.isPrerelease)", "", (.assets[] | "- \(.name): \(.size) bytes")' >> "$GITHUB_STEP_SUMMARY"

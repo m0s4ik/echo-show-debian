@@ -45,6 +45,8 @@ A wrong write can leave the device unable to start, some of them for good. So:
 | `tests/rescue.py` | what the initramfs does when Debian cannot start, case by case, in QEMU |
 | `tools/install.py`, `tests/test_install.py` | Debian on an unlocked device, from a computer; its tests, with a made-up device (`tests/fake-echo.py`) |
 | `tests/test_screen.py` | the letters of the setup on the screen, from one picture to the next; needs nothing but Python |
+| `.github/workflows/` | `ci.yml`, on every push; `release.yml`, a release up to its draft; `upstream.yml`, once a month |
+| `tools/release.sh`, `image/release.env`, `.github/scripts/release-notes.sh` | the files of a release and their checks, the settings of its image, the notes its draft starts with |
 | `docs/` | how to install, how the device starts (`boot.md`), its hardware, what the screen shows, the kernel, a first trial, what may be published |
 
 ## Commands and checks
@@ -59,6 +61,28 @@ A wrong write can leave the device unable to start, some of them for good. So:
   device.
 - `devices/checkers/check-boot.py FILE` before any image goes to a device, whoever built it. A copy of the device's own
   `boot` is checked with its sha256 instead.
+
+## A release
+
+GitHub builds it, from the sources of one commit, and tries it; **a person publishes it**. Nothing is built by hand.
+
+1. The commit is on `main`, and its CI is green.
+2. Push its tag, `v0.2` or `v0.2-rc1`: `git tag -a v0.2 -m v0.2 && git push origin v0.2`. Or, for a tag that is made only
+   when the draft is published: `gh workflow run release.yml -f version=v0.2 -f commit=COMMIT` (without `commit`, the last
+   one of `main`). Pushing a tag is for the owner to ask for.
+3. `release.yml` calls `ci.yml`, which does what it does on every push (scripts, private data, `test_install.py`,
+   `test_screen.py`, kernels, image, `rescue.py`, `qemu.sh` in both ways), then builds the image of the release, with
+   `image/release.env`, and tries that one too. `tools/release.sh` puts its files together with the source of the kernel,
+   and checks them: checksums, `check-boot.py`, the installer's own look at them. About half an hour.
+4. The result is a **draft**, a prerelease when the version has `-rc`, with the seven files and notes to start from. If a
+   draft or a release of that version is there already, the last job stops and touches nothing: delete the draft, then
+   "Re-run failed jobs".
+5. The owner tries the image on a device if there is a reason to, completes the notes (what is new for who uses it, what was
+   tried on a device and what not) and publishes. To look at the files first: `gh release download v0.2 -D DIR`, then
+   `tools/release.sh check v0.2 DIR`.
+
+Never publish a release, and never move or delete a tag or a release that is published, without being asked for exactly that.
+The version is inside the kernel's `build.txt` and the system, so a draft cannot be renamed: it is built again.
 
 ## Known traps
 

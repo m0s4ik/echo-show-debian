@@ -1,13 +1,28 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # SPDX-FileCopyrightText: 2026 Andrea Mattera
 # On every push and pull request: the scripts, no private data, and the whole thing built from its sources and started
-# in QEMU. Nothing is published from here.
+# in QEMU. Nothing is published from here. release.yml calls it with a version: the same, and then the files of that
+# release, built and tried in the same way, which it leaves in the artifact "release".
 name: CI
 
 on:
   push:
+    branches: ["**"]        # a tag is a release: release.yml calls this for it
   pull_request:
   workflow_dispatch:
+  workflow_call:
+    inputs:
+      version:
+        description: The tag of the release, which may not exist yet
+        type: string
+        required: true
+      commit:
+        description: The commit it is built from
+        type: string
+        required: true
+    secrets:
+      PRIVATE_PATTERNS:
+        required: false
 
 permissions:
   contents: read
@@ -18,6 +33,8 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.commit }}      # empty, but for a release: what was pushed
       - name: shellcheck
         run: |
           git grep -lE '^#!.*[/ ](ba|busybox )?sh$' > files
@@ -40,6 +57,15 @@ jobs:
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.commit }}      # empty, but for a release: what was pushed
+      - name: The name of the release, which the kernel and the system carry inside
+        if: inputs.version
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          git tag --force "$VERSION"      # here only: nothing is pushed
+          [ "$(git describe --tags --dirty)" = "$VERSION" ]
       - name: Sources, at the versions of upstream.lock
         run: python3 tools/upstream.py fetch
       - name: Kernels
@@ -59,3 +85,27 @@ jobs:
         run: |
           ./tests/qemu.sh checkers
           ROOT_DIR=debian ./tests/qemu.sh checkers
+
+      # --- only for a release: its image looks for Debian in a folder, where the installer puts it
+      - name: The image of the release
+        if: inputs.version
+        run: CONFIG=image/release.env ./image/build.sh checkers
+      - name: Its files
+        if: inputs.version
+        env:
+          VERSION: ${{ inputs.version }}
+        run: ./tools/release.sh make "$VERSION" "$RUNNER_TEMP/release"
+      - name: It leaves a way out too, and starts, in its folder and in another one
+        if: inputs.version
+        run: |
+          ./tests/rescue.py checkers
+          ./tests/qemu.sh checkers
+          ROOT_DIR=debian ./tests/qemu.sh checkers
+      - uses: actions/upload-artifact@v7
+        if: inputs.version
+        with:
+          name: release
+          path: ${{ runner.temp }}/release
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
