@@ -7,6 +7,9 @@ controls it takes was found out by TECHO5 (docs/hardware.md, "Sound"). Then it f
 Held for half a second, the button is the kernel's: it cuts the power of microphones and camera and lights the red
 light. Any press after that gives the power back. Of a short press the kernel only tells: MUTE_BUTTON says what it does.
 However they were muted, programs can follow it as a switch.
+
+The Echo Show 5 of the 2nd generation (cronos) has another latch, "gpio-privacy": there the kernel cuts the power after a
+short press too, so there is nothing to decide, and MUTE_BUTTON says nothing. Its speaker needs no control either.
 """
 import array
 import fcntl
@@ -27,6 +30,7 @@ MUTED = KEPT / "muted"                                          # there is one w
 THIS_START = pathlib.Path("/proc/sys/kernel/random/boot_id").read_text()
 EVENT = struct.Struct("llHHi")                                  # struct input_event: seconds, µs, type, code, value
 EV_SYN, EV_KEY, EV_SW, KEY_VOLUMEUP, SW_MICROPHONE_INSERT = 0, 1, 5, 115, 4
+LATCH_SETTLES = 0.1                                             # seconds, for the converter to have power again
 UI_DEV_CREATE, UI_SET_EVBIT, UI_SET_KEYBIT, UI_SET_SWBIT = 0x5501, 0x40045564, 0x40045565, 0x4004556d
 UI_GET_SYSNAME = 0x8010552c                                     # in 16 bytes
 
@@ -167,10 +171,56 @@ class Button:
                         yield True
 
 
+def follow_latch(device, gain):
+    """The latch of cronos: the kernel does it all, and an input tells when it has changed. What it says is in "state"."""
+    latch = device / "device"
+    events = open(DEV / next(device.glob("event*")).name, "rb", buffering=0)    # before the rest: no press is missed
+
+    def cuts():
+        return (latch / "state").read_text().strip() != "0"
+
+    cut = cuts()
+    if not cut and MUTED.exists() and MUTED.read_text() != THIS_START:      # muted stays muted, as in main()
+        (latch / "enable").write_text("1")                                  # it returns a second later, when it is done
+        for _ in range(20):
+            if cut := cuts():
+                break
+            time.sleep(0.05)
+        if not cut:
+            say("the microphones were muted before this start, and the latch does not cut them", sys.stderr)
+    if not cut:
+        microphones(gain)
+    try:
+        switch = Switch(not cut)
+    except OSError as e:
+        say(f"no switch for the programs to follow: {e}", sys.stderr)
+        switch = None
+    remember(THIS_START if cut else None)
+    notify(b"READY=1")
+    if cut:
+        say("the microphones are off (mute button)")
+    while events.read(EVENT.size):
+        if cuts() == cut:
+            continue
+        cut = not cut
+        if not cut:                                             # they may have forgotten how they were set
+            time.sleep(LATCH_SETTLES)
+            microphones(gain)
+        if switch:
+            switch.set(not cut)
+        remember(THIS_START if cut else None)
+        say("the microphones are off: no power" if cut else "the microphones are on again")
+    say("the mute button is gone", sys.stderr)
+    return 1
+
+
 def main():
     chosen = settings()
     gain, program = int(chosen["MICROPHONE_GAIN"]), chosen["MUTE_BUTTON"] == "program"
-    device = next((name.parent for name in INPUT.glob("input*/name") if name.read_text().strip() == "gating"), None)
+    names = {name.read_text().strip(): name.parent for name in INPUT.glob("input*/name")}
+    if "gpio-privacy-state" in names:
+        return follow_latch(names["gpio-privacy-state"], gain)
+    device = names.get("gating")
     button = Button(device) if device else None
     cut = bool(button) and button.cuts()                        # before the rest: from here on no press is missed
     speaker(chosen["SPEAKER"] != "off")

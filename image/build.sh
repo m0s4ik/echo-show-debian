@@ -58,6 +58,7 @@ fi
 # --- in the container ------------------------------------------------------------------------------------------------
 BOARD=$2
 ROOT_PARTITION=
+ROOTFS_LIKE=
 CMDLINE=
 # shellcheck disable=SC1090
 . "/repo/devices/$BOARD/board.env"
@@ -114,7 +115,7 @@ step "kernel modules, files of the image and of the board"
 tar -xzf "$OUT/modules.tar.gz" -C "$R" --no-same-owner
 [ -d "$R/usr/lib/modules/$RELEASE" ] || { echo "the modules are not those of $RELEASE" >&2; exit 1; }
 rm -f "$R/etc/apt/sources.list" "$R"/etc/apt/sources.list.d/*
-for tree in /repo/image/rootfs "/repo/devices/$BOARD/rootfs"; do
+for tree in /repo/image/rootfs ${ROOTFS_LIKE:+"/repo/devices/$ROOTFS_LIKE/rootfs"} "/repo/devices/$BOARD/rootfs"; do
     [ -d "$tree" ] || continue
     rm -rf /work/tree; cp -R "$tree" /work/tree
     chmod -R u=rwX,go=rX /work/tree         # the modes git keeps, whatever the umask of who has cloned it
@@ -199,7 +200,7 @@ in_root depmod "$RELEASE"
 step "what this image is"
 commit=$(git -c safe.directory='*' -C /repo describe --always --dirty --tags 2>/dev/null || echo unknown)
 # of the files it does not know git says nothing there, and they are in the image too
-[ -z "$(git -c safe.directory='*' -C /repo status --porcelain --ignored -- image/rootfs "devices/$BOARD" kernel 2>/dev/null)" ] || commit=${commit%-dirty}-dirty
+[ -z "$(git -c safe.directory='*' -C /repo status --porcelain --ignored -- image/rootfs "devices/$BOARD" ${ROOTFS_LIKE:+"devices/$ROOTFS_LIKE"} kernel 2>/dev/null)" ] || commit=${commit%-dirty}-dirty
 # The standard fields for an image and its device (os-release(5)); applications choose their settings by VARIANT_ID.
 # Debian's own file stays, and an update of it does not touch ours.
 in_root dpkg-divert --quiet --local --rename --divert /etc/os-release.debian --add /etc/os-release

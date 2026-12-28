@@ -60,7 +60,7 @@ First the six of TECHO5, downloaded and unchanged ([CREDITS.md](../CREDITS.md)).
 | `0011-mediatek-three-threads-that-wait-are-not-hung` | all | after ten minutes the kernel had no warnings left for a program that is really blocked |
 | `checkers/0001-checkers-the-two-microphones-apart` | checkers | without it the two microphones arrive already mixed |
 | `checkers/0002-rt5616-the-amplifier-only-while-the-line-out-plays` | checkers | the amplifier of the speaker is on only when there is something to hear: left on, it hums |
-| `checkers/0003-amzn-mt-spi-pcm-a-stop-counts-before-the-reader-begins` | checkers | a start of the microphones taken back at once left them busy until the next restart, and the program that had them could not be stopped. After an overrun, up to 160 ms of old sound came once more |
+| `checkers/0003-amzn-mt-spi-pcm-a-stop-counts-before-the-reader-begins` | checkers, cronos | a start of the microphones taken back at once left them busy until the next restart, and the program that had them could not be stopped. After an overrun, up to 160 ms of old sound came once more |
 | `checkers/0004-mt8163-amzn-the-microphones-are-back-when-their-power-is` | checkers | the mute button cuts their power, and a program that was recording heard nothing more until it was restarted |
 | `checkers/0005-misc-gating-more-time-for-the-latch` | checkers | the latch behind the mute button can take a second, and the driver gave up after little more: the microphones would have stayed on |
 | `mt76x8_wlan/0001-no-null-pointers-in-two-cfg80211-calls` | Wi-Fi driver | two calls that would stop the kernel |

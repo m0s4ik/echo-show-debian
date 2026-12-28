@@ -1,0 +1,46 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-FileCopyrightText: 2026 the echo-show-debian contributors
+# The image of the Echo Show 5, 2nd generation, for who tries it on a device (docs/cronos.md): built and started in QEMU as
+# ci.yml does for checkers. It is started by hand. Nothing is published: the files are in the artifact "cronos" of the
+# run, for a week.
+name: cronos
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Kernel, image, QEMU
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+      - name: The mute button, made of files
+        run: ./tests/test_latch.py
+      - name: Sources, at the versions of upstream.lock
+        run: python3 tools/upstream.py fetch
+      - name: Kernels
+        run: ./kernel/build.sh cronos && ./kernel/build.sh qemu
+      - name: Image, with Debian in the folder where the installer would put it
+        run: CONFIG=image/release.env ./image/build.sh cronos
+      - name: Leaves a way out when Debian cannot start
+        run: ./tests/rescue.py cronos
+      - name: Starts
+        run: ./tests/qemu.sh cronos
+      - uses: actions/upload-artifact@v7
+        with:
+          name: cronos
+          path: |
+            build/out/cronos/boot.img
+            build/out/cronos/boot-rescue.img
+            build/out/cronos/rootfs.tar.gz
+            build/out/cronos/image.txt
+            build/out/cronos/build.txt
+            build/out/cronos/config
+            build/out/cronos/packages.txt
+            build/out/cronos/SHA256SUMS
+          if-no-files-found: error
+          retention-days: 7
