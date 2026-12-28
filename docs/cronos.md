@@ -19,15 +19,19 @@ built with GCC 9.5.
 | Screen | the right way up, right colours; panel `st7701s_wsvga_dsi_vdo_cronos_st_kd_boe` |
 | Touch | Goodix, 480 by 960, all four corners |
 | Volume buttons | codes 115 and 114 |
-| Mute button | the kernel cuts by itself after a short press, with the red light; the next press gives it back |
-| Speaker | TAS5805M on `hw:0,23`, without setting any control |
-| Microphones | `hw:0,22`, program 208: both hear a tone of the speaker, and hear again after the mute. In channels 3 and 4 what plays, at the level it was played |
+| Mute button | the kernel cuts by itself after a short press, with the red light; the next press gives it back. `echoshow-audio` tells both, and finds it muted after a restart |
+| Speaker | TAS5805M on `hw:0,23`, without setting any control; `speaker` and `microphones` of `/etc/asound.conf` too |
+| Restart | `sudo reboot`: back on the Wi-Fi by itself, 11 seconds between the two logs. The first one stopped in fastboot, see below |
+| Microphones | `hw:0,22`, program 208: both hear a tone of the speaker. A recording goes on through the mute: nothing but zeros meanwhile, then the voice at the level of before, after a click in the first second. In channels 3 and 4 what plays, at the level it was played |
 | Temperature sensors | the four calculated ones fail with -22, as on `checkers` |
 
-Not tried: the names `speaker` and `microphones` of `/etc/asound.conf`, a recording that goes on while the mute is pressed,
-Bluetooth, the light sensor, the heat of the case, days without a restart, and any other revision of the board.
+Not tried: Bluetooth, the light sensor, the heat of the case, days without a restart, and any other revision of the board.
 
 **The partitions** have the names of [boot.md](boot.md#partitions); `boot` is `mmcblk0p9` here, `userdata` `mmcblk0p16`.
+
+**The first restart can stop in fastboot**, once: `fastboot continue`, and the next ones are as they should be. Probably it is what
+`adb reboot bootloader` leaves: a word in `MISC` and a bit in the clock's chip, of which kaeru 2.0.0-g7b11500 takes away only
+the first when it finds both. `fastboot getvar boot-reason` would say `RTC`; nobody has looked yet.
 
 **The unlock**: amonet 1.x answers `CRONOS` and `unlock_status: true` too. It is the old one when `fastboot getvar
 kaeru-version` is empty, TWRP is 3.2.3 and `boot` begins with a "microloader". Its `boot` layout is another one: update
@@ -61,7 +65,7 @@ made before the update is no way back any more: make a new one.
 | `checkers/0001` | its own, `cronos/0001` | the same property in `cronos.dtsi` |
 | `checkers/0002` | not yet | the amplifier behind the RT5616: only if a `pvt_4_2` or `dvt_3_2` turns up |
 | `checkers/0003` | yes, a link | the microphones' driver again |
-| `checkers/0004`, `0005` | no | `amazon-gating` again. The microphones hear again after the mute; a recording that goes on through it is to be tried |
+| `checkers/0004`, `0005` | no | `amazon-gating` again. Not needed: a recording goes on through the mute by itself |
 
 ## Before any sound
 
