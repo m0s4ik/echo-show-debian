@@ -9,6 +9,7 @@ An image outside these rules is not refused: the device stops at its logo and sa
 that are known to start and from the code of the bootloader of the MT8163 boards; docs/boot.md has each with its reason.
 """
 import lzma
+import os
 import shlex
 import struct
 import sys
@@ -18,7 +19,12 @@ PARTITION = 16 << 20
 LOADED_AT = (0x40080000, 0x69244E00, 0x48000000)    # kernel, initramfs, device tree and command line
 KERNEL_MAX = 0x1C00000                              # what it unpacks at most
 TREES_MAX = 0x177001                                # how far from the end of the kernel it looks for device trees
-TREES = ["proto", "hvt", "evt", "dvt", "pvt"]       # one of them is chosen by the root property "version"
+# One of them is chosen by the root property "version". The board is the folder this file is called from: that of cronos is a
+# link to it.
+TREES = {
+    "checkers": ["proto", "hvt", "evt", "dvt", "pvt"],
+    "cronos": ["proto", "hvt", "evt", "dvt", "dvt_3_1", "dvt_3_2", "dvt_3_3", "pvt", "pvt_4_1", "pvt_4_2", "pvt_4_3"],
+}[os.path.basename(os.path.dirname(os.path.abspath(__file__)))]
 CMDLINE_MAX = 150                                   # of 1024 with its own words, written without checking the room
 
 bad = 0

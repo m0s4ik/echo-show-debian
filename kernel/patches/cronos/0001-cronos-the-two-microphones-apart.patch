@@ -1,0 +1,19 @@
+Subject: arm64: dts: cronos: the two microphones apart
+
+As for checkers (kernel/patches/checkers/0001): with "amzn,mic-downmix" the
+capture driver writes the average of the two microphones in both of their
+channels. TECHO5 removes the same property from the built device trees of this
+board.
+
+SPDX-License-Identifier: GPL-2.0-only
+---
+--- a/arch/arm64/boot/dts/mediatek/cronos.dtsi
++++ b/arch/arm64/boot/dts/mediatek/cronos.dtsi
+@@ -1496,7 +1496,6 @@
+ 		spi-max-frequency = <100000000>;
+ 		gpios = <&pio 51 GPIO_ACTIVE_HIGH>;
+ 		fpga-cdone-gpio = <&pio 49 0>;
+-		amzn,mic-downmix;
+ 		/* control ADC reset */
+ 		control_reset = <1>;
+ 		/* Reset-gpio for ADC init-sequence issue */
