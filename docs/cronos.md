@@ -1,20 +1,33 @@
 # Echo Show 5, 2nd generation (`cronos`): a port under way
 
-> **State**: on 28 December 2026 `boot-rescue.img` started on a real device, and gave its shell over USB. **Debian has not
-> been tried there yet.** `tools/install.py` does not know this board, on purpose. What to do and in which order:
-> [issue 1](https://github.com/m0s4ik/echo-show-debian/issues/1).
+> **State**: on 28 December 2026 Debian started on a real device, one, installed by hand from TWRP next to LineageOS: Wi-Fi,
+> ssh, the setup from a phone, screen, touch, buttons, speaker and microphones work. The start of LineageOS again was tried
+> after the rescue shell, and not after Debian yet. `tools/install.py` does not know this board, on purpose. What to do and in
+> which order: [issue 1](https://github.com/m0s4ik/echo-show-debian/issues/1).
 
 ## Seen on a device
 
-One device, `pvt_4_1`, `board_id` `01E0001410020020`, amonet-cronos v2.0.2 (kaeru 2.0.0-g7b11500), only the rescue shell.
-That image was built with GCC 9.5 of Ubuntu, and not in the container of `kernel/Dockerfile`.
+One device, `pvt_4_1`, `board_id` `01E0001410020020`, amonet-cronos v2.0.2 (kaeru 2.0.0-g7b11500). First `boot-rescue.img`,
+then Debian in `/data/echo-show-debian`, both from the containers of this repository but the first rescue image, which was
+built with GCC 9.5.
 
-- The bootloader takes the image, at the addresses of `checkers`, and picks the tree `pvt_4_1`.
-- Kernel 4.9.337-cronos, the watchdog on with 30 seconds, the serial port over USB.
-- The chip of the microphones takes its program: revision 208. The amplifier is a TAS5805M, and the sound card finds it.
-- The four calculated temperature sensors fail with -22, as on `checkers`.
-- The partitions have the names of [boot.md](boot.md#partitions); `boot` is `mmcblk0p9` here.
-- Not looked at: Wi-Fi, screen, touch, sound, buttons.
+| Part | Seen |
+|---|---|
+| Start | the bootloader takes the image, at the addresses of `checkers`, and picks the tree `pvt_4_1`; no failed unit |
+| Watchdog, USB serial port | work |
+| Wi-Fi | joined from the setup page; the firmware came from the `system` of LineageOS. Now and then the driver logs `nicEventDebugMsg: Invalid event length: 69 < 85` |
+| Screen | the right way up, right colours; panel `st7701s_wsvga_dsi_vdo_cronos_st_kd_boe` |
+| Touch | Goodix, 480 by 960, all four corners |
+| Volume buttons | codes 115 and 114 |
+| Mute button | the kernel cuts by itself after a short press, with the red light; the next press gives it back |
+| Speaker | TAS5805M on `hw:0,23`, without setting any control |
+| Microphones | `hw:0,22`, program 208: both hear a tone of the speaker, and hear again after the mute. In channels 3 and 4 what plays, at the level it was played |
+| Temperature sensors | the four calculated ones fail with -22, as on `checkers` |
+
+Not tried: the names `speaker` and `microphones` of `/etc/asound.conf`, a recording that goes on while the mute is pressed,
+Bluetooth, the light sensor, the heat of the case, days without a restart, and any other revision of the board.
+
+**The partitions** have the names of [boot.md](boot.md#partitions); `boot` is `mmcblk0p9` here, `userdata` `mmcblk0p16`.
 
 **The unlock**: amonet 1.x answers `CRONOS` and `unlock_status: true` too. It is the old one when `fastboot getvar
 kaeru-version` is empty, TWRP is 3.2.3 and `boot` begins with a "microloader". Its `boot` layout is another one: update
@@ -48,12 +61,16 @@ made before the update is no way back any more: make a new one.
 | `checkers/0001` | its own, `cronos/0001` | the same property in `cronos.dtsi` |
 | `checkers/0002` | not yet | the amplifier behind the RT5616: only if a `pvt_4_2` or `dvt_3_2` turns up |
 | `checkers/0003` | yes, a link | the microphones' driver again |
-| `checkers/0004`, `0005` | no | `amazon-gating` again. What the microphones do after the mute is to be tried |
+| `checkers/0004`, `0005` | no | `amazon-gating` again. The microphones hear again after the mute; a recording that goes on through it is to be tried |
 
 ## Before any sound
 
 **Never touch `Ext_Speaker_Amp_Switch`**: with the MAX98396 it is the reset of the amplifier, and the speaker stays silent
-until a restart (TECHO5, `docs/hardware.md`). `echoshow-audio` is still the one of `checkers`: here it finds no button
-called `gating`, sets what controls it finds and ends.
+until a restart (TECHO5, `docs/hardware.md`). The TAS5805M has its reset on the same pin. The MAX98396 starts in a "safe
+mode" that TECHO5 clears (`Speaker Safe Mode A`): nothing here does it yet, for want of a `pvt_4_3`.
+
+`echoshow-audio` knows both latches. Here it only follows this one: it sets the microphones up, again after each mute, tells the
+programs with the same switch as on `checkers`, and keeps the mute over a power cut. `MUTE_BUTTON` means nothing: the kernel
+always cuts ([tests/test_latch.py](../tests/test_latch.py)).
 
 `poweroff`, WPA3, the rest of [hardware.md](hardware.md): not looked at for this board.

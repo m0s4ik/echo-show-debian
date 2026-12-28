@@ -18,6 +18,8 @@ jobs:
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v7
+      - name: The mute button, made of files
+        run: ./tests/test_latch.py
       - name: Sources, at the versions of upstream.lock
         run: python3 tools/upstream.py fetch
       - name: Kernels

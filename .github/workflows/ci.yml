@@ -49,6 +49,8 @@ jobs:
         run: ./tests/test_install.py
       - name: The letters on the screen
         run: ./tests/test_screen.py
+      - name: The mute button of the 2nd generation, made of files
+        run: ./tests/test_latch.py
 
   build:
     name: Kernel, image, QEMU
